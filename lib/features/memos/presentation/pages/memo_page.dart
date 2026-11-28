@@ -16,6 +16,7 @@ import 'package:focus_my_time/data/database/memo_database.dart';
 import 'package:focus_my_time/data/sync/sync_service.dart';
 import 'package:focus_my_time/features/memos/providers/memo_provider.dart';
 import 'package:focus_my_time/features/memos/services/memo_attachment_service.dart';
+import 'package:focus_my_time/features/memos/services/memo_clipboard_service.dart';
 import 'package:focus_my_time/features/memos/services/memo_crypto_service.dart';
 import 'package:focus_my_time/core/utils/debug_error_reporter.dart';
 import 'package:focus_my_time/features/memos/services/memo_escrow_service.dart';
@@ -958,10 +959,12 @@ class _MemoPageState extends ConsumerState<MemoPage> {
                               );
                               if (recoveryKey != null && mounted) {
                                 setState(() {});
-                                await _showRecoveryKeyDisplayDialog(
-                                  dialogContext,
-                                  recoveryKey,
-                                );
+                                if (dialogContext.mounted) {
+                                  await _showRecoveryKeyDisplayDialog(
+                                    dialogContext,
+                                    recoveryKey,
+                                  );
+                                }
                               }
                             } else if (action == 'lock_unlock') {
                               final ok = await _showUnlockFolderDialog(
@@ -987,7 +990,7 @@ class _MemoPageState extends ConsumerState<MemoPage> {
                                 final key = await ref
                                     .read(memoProvider.notifier)
                                     .rotateRecoveryKey(id);
-                                if (mounted) {
+                                if (mounted && dialogContext.mounted) {
                                   await _showRecoveryKeyDisplayDialog(
                                     dialogContext,
                                     key,
@@ -2183,6 +2186,8 @@ class _MemoEditorState extends ConsumerState<_MemoEditor>
     with WidgetsBindingObserver {
   final _titleController = TextEditingController();
   final _bodyController = TextEditingController();
+  /// 粘贴去重锁：PasteTextIntent 与 ClipboardEvents 双投时只生效一次。
+  final _clipboardGuard = MemoClipboardService();
   late final FocusNode _titleFocusNode;
   late final FocusNode _bodyFocusNode;
   final _editorScrollController = ScrollController();
@@ -2951,18 +2956,58 @@ class _MemoEditorState extends ConsumerState<_MemoEditor>
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        TextField(
-                          focusNode: _bodyFocusNode,
-                          controller: _bodyController,
-                          scrollController: _editorScrollController,
-                          expands: true,
-                          maxLines: null,
-                          minLines: null,
-                          textAlignVertical: TextAlignVertical.top,
-                          decoration: const InputDecoration(
-                            hintText: '使用 Markdown 编写内容，可粘贴或拖入图片',
-                            border: InputBorder.none,
-                            contentPadding: EdgeInsets.all(16),
+                        // 正文粘贴唯一入口：接管 PasteTextIntent（Ctrl+V 与右键
+                        // 菜单粘贴都走这里），框架默认粘贴被覆盖，不再二次写入。
+                        // EditableText 内部的 PasteTextIntent 是 overridable 的，
+                        // 外层 Actions 优先。标题框不包，保持原生粘贴。
+                        //
+                        // 注意：右键菜单按钮在 Overlay 中，其 context 向上找不到
+                        // 这里包的 Actions，会退回框架默认粘贴（只贴纯文本）。
+                        // 因此用 contextMenuBuilder 把菜单里的「粘贴」显式接到
+                        // _pasteIntoBody，保证唯一管道。
+                        Actions(
+                          actions: {
+                            PasteTextIntent: CallbackAction<PasteTextIntent>(
+                              onInvoke: (intent) {
+                                unawaited(_pasteIntoBody());
+                                return null;
+                              },
+                            ),
+                          },
+                          child: TextField(
+                            focusNode: _bodyFocusNode,
+                            controller: _bodyController,
+                            scrollController: _editorScrollController,
+                            expands: true,
+                            maxLines: null,
+                            minLines: null,
+                            textAlignVertical: TextAlignVertical.top,
+                            contextMenuBuilder: (context, editableTextState) {
+                              final items = editableTextState
+                                  .contextMenuButtonItems
+                                  .map((item) {
+                                if (item.type == ContextMenuButtonType.paste) {
+                                  return ContextMenuButtonItem(
+                                    type: item.type,
+                                    label: item.label,
+                                    onPressed: () {
+                                      ContextMenuController.removeAny();
+                                      unawaited(_pasteIntoBody());
+                                    },
+                                  );
+                                }
+                                return item;
+                              }).toList();
+                              return AdaptiveTextSelectionToolbar.buttonItems(
+                                anchors: editableTextState.contextMenuAnchors,
+                                buttonItems: items,
+                              );
+                            },
+                            decoration: const InputDecoration(
+                              hintText: '使用 Markdown 编写内容，可粘贴或拖入图片',
+                              border: InputBorder.none,
+                              contentPadding: EdgeInsets.all(16),
+                            ),
                           ),
                         ),
                         if (_draggingImage)
@@ -3030,22 +3075,18 @@ class _MemoEditorState extends ConsumerState<_MemoEditor>
     final modified =
         HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
-    if (modified &&
-        event.logicalKey == LogicalKeyboardKey.keyV &&
-        widget.viewMode != _MemoViewMode.read &&
-        _bodyFocusNode.hasFocus) {
-      // 长按产生的连发必须吞掉：放行会落入框架内置粘贴快捷键（桌面端），
-      // 或触发浏览器重复默认粘贴（Web 端），表现为内容被粘贴两次。
+    if (modified && event.logicalKey == LogicalKeyboardKey.keyV) {
+      // 连发一律吞掉：放行会让框架快捷键随系统重复率触发粘贴，表现为
+      // 长按刷屏式追加。
       if (isRepeat) return true;
-      if (kIsWeb) {
-        // Web 端放行首按：引擎不再对 keydown 调 preventDefault，浏览器会派发
-        // paste 事件，由 _handleWebPaste 统一插入文本/图片；框架在 Web 上已把
-        // 粘贴快捷键映射为 DoNothing（_webDisablingTextShortcuts），不会二次插入。
-        // 若在此拦截并 return true，paste 事件将不会触发，粘贴完全失效。
-        return false;
+      // 阅读模式正文 TextField 不在树里，PasteTextIntent 不会触发：
+      // 消费这次按键，切到编辑并粘贴。
+      if (widget.viewMode == _MemoViewMode.read) {
+        unawaited(_pasteIntoBody());
+        return true;
       }
-      _pasteFromSystemClipboard();
-      return true;
+      // 编辑模式交给 PasteTextIntent（正文焦点走唯一管道，标题保持原生）。
+      return false;
     }
     if (modified && event.logicalKey == LogicalKeyboardKey.keyS) {
       if (isRepeat) return true;
@@ -3975,63 +4016,103 @@ class _MemoEditorState extends ConsumerState<_MemoEditor>
     ).showSnackBar(SnackBar(content: Text('已插入 ${supported.length} 张图片')));
   }
 
+  /// 正文粘贴唯一入口（PasteTextIntent Action 与阅读模式快捷键调用）。
+  ///
+  /// Web 端不在此读剪贴板：浏览器 paste 事件由 [_handleWebPaste] 监听并
+  /// `getClipboardReader()`（调用即 preventDefault，隐藏 textarea 不会再插
+  /// 一次）。若快捷键意图与 paste 事件双投，靠 [_clipboardGuard] 去重。
+  /// 桌面端读系统剪贴板（不能用 ClipboardEvents.instance 判断，那是旧 bug：
+  /// Web 上该值恒非空，会掐断桌面路径；一律用 kIsWeb 分发）。
+  Future<void> _pasteIntoBody() async {
+    if (!mounted) return;
+    if (widget.viewMode == _MemoViewMode.read) {
+      await _enterEditModeAndPaste();
+      return;
+    }
+    if (!_bodyFocusNode.hasFocus) return;
+    if (kIsWeb) return;
+    await _pasteFromSystemClipboard();
+  }
+
+  /// 阅读模式粘贴：切到编辑，等正文 TextField 进树并聚焦后再读剪贴板。
+  ///
+  /// Web 端不在此读剪贴板（reader 由 [_handleWebPaste] 的 paste 事件持有）。
+  Future<void> _enterEditModeAndPaste() async {
+    if (kIsWeb) return;
+    widget.onViewModeChanged(_MemoViewMode.edit);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    _bodyFocusNode.requestFocus();
+    final inserted = await _pasteFromSystemClipboard();
+    if (inserted) _toast('已进入编辑并粘贴');
+  }
+
+  /// Web 端浏览器 paste 事件（ClipboardEvents 监听）。
+  ///
+  /// 阅读模式同样先切编辑：先记下 wasReadMode 并立即切（getClipboardReader
+  /// 的 preventDefault 链与原有一致），拿到 reader 后等正文进树再插入。
   Future<void> _handleWebPaste(ClipboardReadEvent event) async {
-    if (!_bodyFocusNode.hasFocus || widget.viewMode == _MemoViewMode.read) {
+    if (!mounted) return;
+    final wasReadMode = widget.viewMode == _MemoViewMode.read;
+    if (wasReadMode) {
+      widget.onViewModeChanged(_MemoViewMode.edit);
+    } else if (!_bodyFocusNode.hasFocus) {
       return;
     }
     try {
       final reader = await event.getClipboardReader();
-      await _insertClipboardContent(reader);
+      if (wasReadMode) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        _bodyFocusNode.requestFocus();
+      }
+      final inserted = await _insertClipboardContent(reader);
+      if (wasReadMode && inserted) _toast('已进入编辑并粘贴');
     } catch (error) {
       _toast('粘贴内容读取失败：$error');
     }
   }
 
-  Future<void> _pasteFromSystemClipboard() async {
-    if (ClipboardEvents.instance != null) return;
+  /// 桌面端读系统剪贴板。返回是否产生了插入（或被去重锁吸收）。
+  Future<bool> _pasteFromSystemClipboard() async {
     final clipboard = SystemClipboard.instance;
-    if (clipboard == null) return;
+    if (clipboard == null) return false;
     try {
-      await _insertClipboardContent(await clipboard.read());
+      return await _insertClipboardContent(await clipboard.read());
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted) return false;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('读取剪贴板失败：$error')));
+      return false;
     }
   }
 
-  Future<void> _insertClipboardContent(ClipboardReader reader) async {
-    final image = await _readClipboardPng(reader);
+  /// 按「图片 → HTML → 纯文本」优先级插入，图 + 文同时存在时都插入。
+  /// 返回是否插入了内容；都空时提示并返回 false。
+  Future<bool> _insertClipboardContent(ClipboardReader reader) async {
+    final content = await MemoClipboardService.readFromReader(reader);
+    final image = content.imageBytes;
     if (image != null) {
-      await _insertImageBytes(filename: 'clipboard.png', bytes: image);
-      return;
+      // 与 PasteTextIntent 双投时，同一份内容 300ms 内只生效一次。
+      if (!_clipboardGuard.shouldAcceptImage(image)) return true;
+      await _insertImageBytes(filename: content.imageFilename, bytes: image);
+      // 有图也有文：图（block）已插，文本追加在图下，不再只留图。
+      final text = content.markdown;
+      if (text != null && text.trim().isNotEmpty) {
+        _insertTextAtSelection(text);
+      }
+      return true;
     }
-    final text = reader.canProvide(Formats.plainText)
-        ? await reader.readValue(Formats.plainText)
-        : null;
-    if (text != null && text.isNotEmpty) _insertTextAtSelection(text);
-  }
-
-  Future<Uint8List?> _readClipboardPng(DataReader reader) async {
-    if (!reader.canProvide(Formats.png)) return null;
-    final completer = Completer<Uint8List?>();
-    final progress = reader.getFile(
-      Formats.png,
-      (file) async {
-        try {
-          if (!completer.isCompleted) completer.complete(await file.readAll());
-        } catch (error, stackTrace) {
-          if (!completer.isCompleted) {
-            completer.completeError(error, stackTrace);
-          }
-        }
-      },
-      onError: (error) {
-        if (!completer.isCompleted) completer.completeError(error);
-      },
-    );
-    return progress == null ? null : completer.future;
+    final markdown = content.markdown;
+    if (markdown != null && markdown.trim().isNotEmpty) {
+      // 指纹用最终插入的 Markdown，不对 HTML 原文与转换结果各锁一次。
+      if (!_clipboardGuard.shouldAcceptText(markdown)) return true;
+      _insertTextAtSelection(markdown);
+      return true;
+    }
+    _toast('剪贴板为空或没有可插入的格式');
+    return false;
   }
 
   Future<void> _insertImageBytes({
@@ -4059,21 +4140,11 @@ class _MemoEditorState extends ConsumerState<_MemoEditor>
   }
 
   void _insertTextAtSelection(String value, {bool block = false}) {
-    final offset = _bodyController.selection.baseOffset;
-    final text = _bodyController.text;
-    final insertAt = (offset < 0 || offset > text.length)
-        ? text.length
-        : offset;
-    final leading =
-        block && insertAt > 0 && !text.substring(0, insertAt).endsWith('\n')
-        ? '\n\n'
-        : '';
-    final trailing = block ? '\n\n' : '';
-    final inserted = '$leading$value$trailing';
-    _bodyController.value = TextEditingValue(
-      text:
-          '${text.substring(0, insertAt)}$inserted${text.substring(insertAt)}',
-      selection: TextSelection.collapsed(offset: insertAt + inserted.length),
+    // 替换选区（base/extent 排序后删掉选中再插入），不是只插在 baseOffset。
+    MemoClipboardService.insertTextAtSelection(
+      _bodyController,
+      value,
+      block: block,
     );
   }
 

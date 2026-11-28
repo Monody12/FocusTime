@@ -219,4 +219,103 @@ void main() {
     await waitForIo();
     await tester.pump(const Duration(seconds: 3));
   });
+
+  testWidgets('正文 TextField 注册 PasteTextIntent 自定义 Action，标题不注册', (tester) async {
+    Future<void> waitForIo() async {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(body: MemoPage(onClose: () {})),
+        ),
+      ),
+    );
+    await tester.pump();
+    await waitForIo();
+    await tester.tap(find.text(_alphaTitle).first);
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pump();
+
+    final titleField = find.byWidgetPredicate(
+      (widget) => widget is TextField && widget.decoration?.hintText == '标题',
+    );
+    final bodyField = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.hintText == '使用 Markdown 编写内容，可粘贴或拖入图片',
+    );
+    expect(bodyField, findsOneWidget);
+
+    bool hasPasteOverride(Finder field) {
+      final ancestors = tester.widgetList<Actions>(
+        find.ancestor(of: field, matching: find.byType(Actions)),
+      );
+      return ancestors.any(
+        (actions) => actions.actions.containsKey(PasteTextIntent),
+      );
+    }
+
+    // 正文粘贴走自定义 PasteTextIntent Action（唯一管道），
+    // 标题框保持框架原生粘贴，不注册该 Action。
+    expect(hasPasteOverride(bodyField), isTrue);
+    expect(hasPasteOverride(titleField), isFalse);
+    await waitForIo();
+  });
+
+  testWidgets('阅读模式触发粘贴入口后切换到编辑模式', (tester) async {
+    Future<void> waitForIo() async {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(body: MemoPage(onClose: () {})),
+        ),
+      ),
+    );
+    await tester.pump();
+    await waitForIo();
+
+    // 打开备忘录，默认阅读模式（预览可见，正文编辑框不在树里）。
+    await tester.tap(find.text(_alphaTitle).first);
+    await tester.pump();
+    expect(find.byType(MarkdownPreview), findsOneWidget);
+    final bodyField = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.hintText == '使用 Markdown 编写内容，可粘贴或拖入图片',
+    );
+    expect(bodyField, findsNothing);
+
+    // 触发粘贴入口（合成 Ctrl+V 走 HardwareKeyboard handler；
+    // 只断言模式切换，不依赖合成按键作为粘贴内容证明）。
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 阅读模式粘贴应自动切入编辑模式（正文编辑框进树）。
+    expect(find.byType(MarkdownPreview), findsNothing);
+    expect(bodyField, findsOneWidget);
+    await waitForIo();
+  });
 }

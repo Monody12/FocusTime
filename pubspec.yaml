@@ -60,6 +60,7 @@ dependencies:
   desktop_drop: ^0.8.2
   super_clipboard: ^0.9.1
   archive: ^4.2.0
+  html: ^0.15.7
 
 dev_dependencies:
   flutter_test:
