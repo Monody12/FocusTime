@@ -74,7 +74,12 @@
 | 音频 | audioplayers |
 | 同步服务 | LWW 增量同步协议 |
 
-### 🚀 最近更新 (v1.10.0)
+### 🚀 最近更新 (v1.12.0)
+- **Intel x64 macOS 正式支持**：适配 macOS 13.0+ (Ventura/Sonoma/Sequoia) Intel x64 构建与 `.dmg` 镜像打包（Bundle ID 规范为 `cn.dluserver.focusmytime`，默认窗口与 `FocusMyTime` 菜单命名修复），SQLite 数据改存至 `~/Library/Application Support/cn.dluserver.focusmytime/`，快捷键适配 `⌘T` / `⌘D`，修复 macOS 导出 `.db` 路径与自用分发设置，并新增 GitHub Actions `macos-15-intel` 自动构建产物 `FocusMyTime-macOS-x64-v*.dmg`。
+- **备忘录富文本与多格式粘贴**：新增 `MemoClipboardService` 与 `MemoHtmlToMarkdown`，统一桌面与 Web 唯一粘贴管道与 300ms 去重锁；支持剪贴板 PNG/JPEG/GIF/WebP/BMP 转存、网页 HTML 转 GFM Markdown、图文同时粘贴、选区替换、阅读模式按 `⌘/Ctrl+V` 直接切入编辑并粘贴，以及右键「粘贴」接管。
+- **质量与构建可靠性**：修复 Web 端与备忘录目录锁对话框的静态分析告警，并发数据库单元测试隔离至独立临时目录，确保 `flutter analyze` 与 `flutter test` 全绿通过。
+
+### 🚀 历史更新 (v1.10.0)
 - **MCP 服务器**：同步服务新增 Streamable HTTP 端点 `POST /mcp` 与 stdio 代理（`npm run mcp`）。支持任务/清单/专注记录的只读与写入工具、资源与提示词；个人访问令牌 `fmcp_` 默认只读，明文只显示一次，可随时撤销。
 - **设置页令牌管理**：登录同步账号后可在设置中创建、复制和撤销 MCP 令牌。健康检查增加 `"mcp": true`。
 - **自建与公共站点**：Nginx 需把 `/mcp` 反代到 Node，不能落到 Flutter `index.html`。公共站点用法与自建说明见 [docs/mcp.md](docs/mcp.md)。
@@ -417,7 +422,24 @@ flutter run
 
 # 构建 Windows 版本
 flutter build windows
+
+# 构建 macOS Intel x64 版本并打包 DMG（需在 macOS + Xcode 环境）
+flutter config --enable-macos-desktop
+flutter build macos --release
+./tool/package_macos_dmg.sh
 ```
+
+## macOS (Intel x64) 安装与首次打开说明
+
+- **系统要求**：macOS 13.0 (Ventura) 及以上版本（Intel x86_64 架构）。
+- **下载安装**：前往 GitHub Releases 下载 `FocusMyTime-macOS-x64-v<版本>.dmg`，双击打开后将 `FocusMyTime.app` 拖入 `Applications`（应用程序）目录。
+- **首次打开（未签名应用的 Gatekeeper 信任方式）**：由于本应用为个人构建分发、未使用付费 Apple 开发者证书公证，首次打开会被系统拦截。另外 **macOS 15 (Sequoia) 已取消旧版“按住 Control / 右键 → 打开”绕过方式**，请使用以下任意一种方法完成信任（仅首次需要）：
+  1. **终端命令（推荐，最快）**：拖入「应用程序」后在终端执行：
+     ```bash
+     xattr -cr /Applications/FocusMyTime.app
+     ```
+     之后即可直接双击正常打开。
+  2. **系统设置界面**：先双击打开一次（遇到“无法验证/打不开”弹窗后关闭）→ 打开 **「系统设置 → 隐私与安全性」** → 向下滚动到安全性区域点击 **「仍要打开」** → 输入开机密码或使用触控 ID 确认。
 
 ## 文档与学习
 
@@ -468,4 +490,4 @@ pm2 start ecosystem.config.js
 
 ## 版本
 
-当前版本：v1.11.5 (文件夹锁)
+当前版本：v1.12.0 (Intel x64 macOS 支持与备忘录粘贴管道)
