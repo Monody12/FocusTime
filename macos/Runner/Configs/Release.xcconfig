@@ -1,3 +1,6 @@
 #include "../../Flutter/Flutter-Release.xcconfig"
 #include "Warnings.xcconfig"
 #include? "../../Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
+
+// 仅构建 Intel x64（减小体积与编译耗时）；未来支持 Apple Silicon 时移除此行即可产出 Universal 包。
+EXCLUDED_ARCHS = arm64

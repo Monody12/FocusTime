@@ -1,11 +1,24 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:focus_my_time/data/database/app_database.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  setUpAll(() {
+  late Directory databaseDirectory;
+
+  setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    databaseDirectory = await Directory.systemTemp.createTemp(
+      'sync_task_fields_test_',
+    );
+    await databaseFactory.setDatabasesPath(databaseDirectory.path);
+  });
+
+  tearDownAll(() async {
+    await AppDatabase.close();
+    await databaseDirectory.delete(recursive: true);
   });
 
   Future<Map<String, dynamic>> syncRecord(String table, String id) async {

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:focus_my_time/core/utils/app_time.dart';
 import 'package:focus_my_time/data/database/app_database.dart';
@@ -5,9 +7,20 @@ import 'package:focus_my_time/features/calendar/models/calendar_task_activity.da
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  setUpAll(() {
+  late Directory databaseDirectory;
+
+  setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    databaseDirectory = await Directory.systemTemp.createTemp(
+      'calendar_task_activity_test_',
+    );
+    await databaseFactory.setDatabasesPath(databaseDirectory.path);
+  });
+
+  tearDownAll(() async {
+    await AppDatabase.close();
+    await databaseDirectory.delete(recursive: true);
   });
 
   setUp(() {

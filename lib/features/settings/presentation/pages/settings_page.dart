@@ -1107,7 +1107,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           } else {
                             await ReminderService.openNotificationSettings();
                             _showSnackBar(
-                              '通知仍被系统拒绝，已打开 macOS 通知设置',
+                              PlatformInfo.isMacOS
+                                  ? '通知仍被系统拒绝，已打开 macOS 通知设置'
+                                  : '通知仍被系统拒绝，已打开系统设置',
                               isError: true,
                             );
                           }
@@ -1309,7 +1311,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     Padding(
                       padding: const EdgeInsets.only(top: 4, left: 2),
                       child: Text(
-                        '启用后，有提醒时间的任务将自动同步到手机系统日历中，提供更可靠的提醒。',
+                        '启用后，有提醒时间的任务将自动同步到系统日历中，提供更可靠的提醒。',
                         style: TextStyle(
                           fontSize: 11,
                           color: context.appColors.textSecondary,
@@ -2256,7 +2258,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         outputPath = await FilePicker.saveFile(
           dialogTitle: '导出数据库备份',
           fileName: 'focus_my_time_backup.db',
-          type: FileType.any,
+          type: FileType.custom,
+          allowedExtensions: const ['db'],
         );
       } else {
         // Mobile platform: choose directory
@@ -2272,8 +2275,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         return; // User canceled
       }
 
-      // Ensure extension is .db
-      if (!outputPath.endsWith('.db')) {
+      // macOS NSSavePanel 在部分场景下（若开启沙盒）仅授予用户所选精确路径写权限，
+      // 不应擅自改写返回路径；Windows 等再兜底补 .db 后缀。
+      if (!PlatformInfo.isMacOS && !outputPath.endsWith('.db')) {
         outputPath += '.db';
       }
 

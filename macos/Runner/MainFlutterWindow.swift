@@ -21,6 +21,8 @@ class MainFlutterWindow: NSWindow {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+    self.title = "FocusMyTime"
+    self.minSize = NSSize(width: 480, height: 540)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 

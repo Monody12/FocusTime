@@ -711,9 +711,10 @@ class _FocusMyTimeAppState extends ConsumerState<FocusMyTimeApp>
           onKeyEvent: (node, event) => _handleDeleteShortcut(event),
           child: CallbackShortcuts(
             bindings: {
-              const SingleActivator(
+              SingleActivator(
                 LogicalKeyboardKey.keyT,
-                control: true,
+                control: !PlatformInfo.isMacOS,
+                meta: PlatformInfo.isMacOS,
               ): () {
                 if (taskState.selectedTaskId != null) {
                   final taskNotifier = ref.read(taskProvider.notifier);
@@ -729,9 +730,10 @@ class _FocusMyTimeAppState extends ConsumerState<FocusMyTimeApp>
                   }
                 }
               },
-              const SingleActivator(
+              SingleActivator(
                 LogicalKeyboardKey.keyD,
-                control: true,
+                control: !PlatformInfo.isMacOS,
+                meta: PlatformInfo.isMacOS,
               ): () {
                 if (taskState.selectedTaskId != null) {
                   ref

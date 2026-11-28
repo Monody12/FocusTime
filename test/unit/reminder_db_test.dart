@@ -1,13 +1,26 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:focus_my_time/data/database/app_database.dart';
 import 'package:focus_my_time/features/tasks/services/reminder_service.dart';
 
 void main() {
-  // 初始化 FFI 数据库 Factory
-  setUpAll(() {
+  late Directory databaseDirectory;
+
+  // 初始化 FFI 数据库 Factory（独立临时目录避免并发文件锁冲突）
+  setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    databaseDirectory = await Directory.systemTemp.createTemp(
+      'reminder_db_test_',
+    );
+    await databaseFactory.setDatabasesPath(databaseDirectory.path);
+  });
+
+  tearDownAll(() async {
+    await AppDatabase.close();
+    await databaseDirectory.delete(recursive: true);
   });
 
   test('数据库提醒字段验证测试', () async {

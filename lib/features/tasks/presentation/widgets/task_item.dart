@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:focus_my_time/core/platform/platform_info.dart';
 import 'package:focus_my_time/core/theme/app_icons.dart';
 import 'package:focus_my_time/core/theme/app_theme.dart';
 import 'package:focus_my_time/core/utils/app_time.dart';
@@ -325,7 +326,7 @@ class _TaskItemWidgetState extends ConsumerState<TaskItemWidget> {
           child: _buildMenuItem(
             AppIcons.myDay,
             widget.task.isMyDay ? '从"我的一天"中移除' : '添加到"我的一天"',
-            'Ctrl+T',
+            PlatformInfo.isMacOS ? '⌘T' : 'Ctrl+T',
             isDark,
           ),
         ),
@@ -349,7 +350,7 @@ class _TaskItemWidgetState extends ConsumerState<TaskItemWidget> {
                 ? AppIcons.taskComplete
                 : AppIcons.taskIncomplete,
             widget.task.completed ? '标记为未完成' : '标记为已完成',
-            'Ctrl+D',
+            PlatformInfo.isMacOS ? '⌘D' : 'Ctrl+D',
             isDark,
           ),
         ),
