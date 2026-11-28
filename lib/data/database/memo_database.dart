@@ -1180,6 +1180,7 @@ class MemoDatabase {
       'memo_locks',
       where: 'folder_id = ? AND deleted = 0',
       whereArgs: [folderId],
+      orderBy: 'updated_at DESC, created_at DESC',
       limit: 1,
     );
     return rows.isEmpty ? null : _mapRow('memo_locks', rows.first);

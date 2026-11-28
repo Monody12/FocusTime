@@ -38,3 +38,13 @@ Future<Uint8List> deriveArgon2id({
   final result = await module.argon2id(options).toDart;
   return (result as JSUint8Array).toDart;
 }
+
+/// Web 端始终使用 UTF-8 编码，不存在旧版 codeUnits 编码问题，返回 null。
+Future<Uint8List?> deriveArgon2idLegacyCodeUnits({
+  required String password,
+  required Uint8List salt,
+  required int iterations,
+  required int memoryKiB,
+  required int lanes,
+  required int length,
+}) async => null;

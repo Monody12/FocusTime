@@ -70,6 +70,20 @@ class MemoEscrowService {
         length: _keyLength,
       );
 
+  /// 旧版原生 codeUnits 编码的托管密钥派生（仅用于 v1.11.3–v1.12.0 迁移）。
+  static Future<Uint8List?> deriveLegacyEscrowKey(
+    String accountPassword,
+    String pepper,
+  ) =>
+      deriveArgon2idLegacyCodeUnits(
+        password: accountPassword,
+        salt: Uint8List.fromList(utf8.encode(pepper)),
+        iterations: _iterations,
+        memoryKiB: _memoryKiB,
+        lanes: _lanes,
+        length: _keyLength,
+      );
+
   /// 为文件夹锁开启账号托管（要求该文件夹已解锁）。
   static Future<void> enableForFolder(String folderId) async {
     final password = SyncService.savedAccountPassword;
@@ -80,18 +94,45 @@ class MemoEscrowService {
   }
 
   /// 尝试用账号托管密钥解锁文件夹（"忘记一切"找回路径）。
+  ///
+  /// 若标准 UTF-8 派生失败，回退尝试旧版 codeUnits 编码并在成功后自动
+  /// 用 UTF-8 重新包装托管密钥。
   static Future<bool> unlockFolder(String folderId) async {
     final password = SyncService.savedAccountPassword;
     if (password.isEmpty) return false;
     try {
       final pepper = await fetchPepper();
       final escrowKey = await deriveEscrowKey(password, pepper);
-      return await MemoCryptoService.instance.unlockFolderWithEscrow(
-        folderId,
-        escrowKey,
-      );
+      Uint8List? legacyKey;
+      try {
+        if (await MemoCryptoService.instance.unlockFolderWithEscrow(
+          folderId,
+          escrowKey,
+        )) {
+          return true;
+        }
+        legacyKey = await deriveLegacyEscrowKey(password, pepper);
+        if (legacyKey == null) return false;
+        final legacyOk = await MemoCryptoService.instance.unlockFolderWithEscrow(
+          folderId,
+          legacyKey,
+        );
+        if (legacyOk) {
+          await MemoCryptoService.instance.enableEscrow(folderId, escrowKey);
+        }
+        return legacyOk;
+      } finally {
+        _zero(escrowKey);
+        if (legacyKey != null) _zero(legacyKey);
+      }
     } catch (_) {
       return false;
+    }
+  }
+
+  static void _zero(Uint8List bytes) {
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = 0;
     }
   }
 }

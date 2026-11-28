@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:focus_my_time/data/database/app_database.dart';
@@ -8,7 +9,9 @@ import 'package:focus_my_time/features/memos/providers/memo_provider.dart';
 import 'package:focus_my_time/features/memos/services/memo_crypto_service.dart';
 import 'package:focus_my_time/features/memos/services/memo_escrow_service.dart';
 import 'package:focus_my_time/features/memos/services/memo_private_payload.dart';
+import 'package:focus_my_time/features/memos/services/kdf_backend.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pointycastle/export.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// 文件夹锁（OneNote 式分区锁）单元测试。
@@ -379,6 +382,198 @@ void main() {
       expect(a.length, 32);
       expect(base64Encode(a), base64Encode(b));
       expect(base64Encode(a), isNot(base64Encode(c)));
+    });
+  });
+
+  group('KDF 密码编码一致性', () {
+    test('ASCII 密码不需要 legacy 回退', () async {
+      final salt = Uint8List.fromList(List.generate(16, (i) => i));
+      final legacy = await deriveArgon2idLegacyCodeUnits(
+        password: 'test123',
+        salt: salt,
+        iterations: 1,
+        memoryKiB: 1024,
+        lanes: 1,
+        length: 32,
+      );
+      expect(legacy, isNull, reason: 'ASCII 密码 codeUnits 与 UTF-8 一致，不需要回退');
+    });
+
+    test('非 ASCII 密码两种编码产生不同密钥且 UTF-8 与 RFC 9106 (pointycastle) 一致', () async {
+      final salt = Uint8List.fromList(List.generate(16, (i) => i + 1));
+      for (final pw in ['中文密码', 'a🔑b']) {
+        final utf8Key = await deriveArgon2id(
+          password: pw,
+          salt: salt,
+          iterations: 1,
+          memoryKiB: 1024,
+          lanes: 1,
+          length: 32,
+        );
+        final legacyKey = await deriveArgon2idLegacyCodeUnits(
+          password: pw,
+          salt: salt,
+          iterations: 1,
+          memoryKiB: 1024,
+          lanes: 1,
+          length: 32,
+        );
+        expect(legacyKey, isNotNull, reason: '非 ASCII 密码应产生 legacy 密钥');
+        expect(
+          base64Encode(utf8Key),
+          isNot(base64Encode(legacyKey!)),
+          reason: 'UTF-8 和 codeUnits 对非 ASCII 应产生不同密钥',
+        );
+
+        // 与 pointycastle UTF-8（Web/旧版行为）逐字节一致
+        final gen = Argon2BytesGenerator()
+          ..init(
+            Argon2Parameters(
+              Argon2Parameters.ARGON2_id,
+              salt,
+              desiredKeyLength: 32,
+              iterations: 1,
+              memory: 1024,
+              lanes: 1,
+              version: Argon2Parameters.ARGON2_VERSION_13,
+            ),
+          );
+        final expected = Uint8List(32);
+        gen.deriveKey(Uint8List.fromList(utf8.encode(pw)), 0, expected, 0);
+        expect(
+          base64Encode(utf8Key),
+          base64Encode(expected),
+          reason: 'UTF-8 派生输出应与 RFC 9106 (pointycastle/hash-wasm) 完全一致: $pw',
+        );
+      }
+    });
+  });
+
+  group('旧版 codeUnits 编码自动迁移', () {
+    test('非 ASCII 密码旧版锁通过迁移回退解锁并自动重包装', () async {
+      for (final nonAsciiPw in ['中文测试口令', '密码🔑123']) {
+        final db = await AppDatabase.database;
+        await db.delete('memo_locks');
+        MemoCryptoService.instance.lockAll();
+
+        // 1) 设置锁（新 UTF-8 编码）并捕获 contentKey。
+        await MemoCryptoService.instance.setupFolderLock(testFolder, nonAsciiPw);
+        final contentKey = Uint8List.fromList(
+          MemoCryptoService.instance.keyForMemoFolder(testFolder)!,
+        );
+        MemoCryptoService.instance.lockFolder(testFolder);
+
+        // 2) 用 legacy 编码重新包装 contentKey，模拟 v1.11.3–v1.12.0 原生客户端创建的锁。
+        final lock = (await MemoDatabase.getLockForFolder(testFolder))!;
+        final salt = base64Url.decode(lock['salt'] as String);
+        final legacyKey = await deriveArgon2idLegacyCodeUnits(
+          password: nonAsciiPw,
+          salt: salt,
+          iterations: 3,
+          memoryKiB: 64 * 1024,
+          lanes: 2,
+          length: 32,
+        );
+        expect(legacyKey, isNotNull);
+        final nonce = Uint8List.fromList(List.generate(12, (i) => i + 1));
+        final cipher = GCMBlockCipher(AESEngine())
+          ..init(
+            true,
+            AEADParameters(
+              KeyParameter(legacyKey!),
+              128,
+              nonce,
+              Uint8List.fromList(utf8.encode('focus-my-time/memo-vault/v1')),
+            ),
+          );
+        final legacyWrapped = cipher.process(Uint8List.fromList(contentKey));
+
+        // 3) 更新数据库为 legacy 包装。
+        await MemoDatabase.saveLock({
+          ...lock,
+          'wrappedContentKey': base64Url.encode(legacyWrapped),
+          'wrapNonce': base64Url.encode(nonce),
+        });
+
+        // 4) 标准解锁 — 新编码失败，回退到 legacy 成功并自动迁移。
+        final ok = await MemoCryptoService.instance.unlockFolderWithPassword(
+          testFolder,
+          nonAsciiPw,
+        );
+        expect(ok, isTrue, reason: '旧版锁应通过迁移回退成功解锁 ($nonAsciiPw)');
+
+        // 5) 解出的密钥应与原始 contentKey 一致。
+        final unlockedKey =
+            MemoCryptoService.instance.keyForMemoFolder(testFolder)!;
+        expect(base64Encode(unlockedKey), base64Encode(contentKey));
+
+        // 6) 迁移后锁定→再解锁应直接成功（无需 legacy 回退）。
+        MemoCryptoService.instance.lockFolder(testFolder);
+        final ok2 = await MemoCryptoService.instance.unlockFolderWithPassword(
+          testFolder,
+          nonAsciiPw,
+        );
+        expect(ok2, isTrue, reason: '迁移后应直接用 UTF-8 编码解锁 ($nonAsciiPw)');
+      }
+    });
+
+    test('旧版全局保险库非 ASCII 密码通过迁移回退解锁并重包装', () async {
+      const nonAsciiPw = '旧保险库口令🔑';
+      await MemoCryptoService.instance.setupPassword(nonAsciiPw);
+      final vaultBefore = (await MemoDatabase.getVault())!;
+      MemoCryptoService.instance.lock();
+
+      final salt = base64Url.decode(vaultBefore['salt'] as String);
+      final utf8Key = await deriveArgon2id(
+        password: nonAsciiPw,
+        salt: salt,
+        iterations: 3,
+        memoryKiB: 64 * 1024,
+        lanes: 2,
+        length: 32,
+      );
+      final masterCipher = GCMBlockCipher(AESEngine())
+        ..init(
+          false,
+          AEADParameters(
+            KeyParameter(utf8Key),
+            128,
+            base64Url.decode(vaultBefore['wrapNonce'] as String),
+            Uint8List.fromList(utf8.encode('focus-my-time/memo-vault/v1')),
+          ),
+        );
+      final masterKey = masterCipher.process(
+        base64Url.decode(vaultBefore['wrappedMasterKey'] as String),
+      );
+
+      final legacyKey = (await deriveArgon2idLegacyCodeUnits(
+        password: nonAsciiPw,
+        salt: salt,
+        iterations: 3,
+        memoryKiB: 64 * 1024,
+        lanes: 2,
+        length: 32,
+      ))!;
+      final nonce = Uint8List.fromList(List.generate(12, (i) => i + 2));
+      final legacyCipher = GCMBlockCipher(AESEngine())
+        ..init(
+          true,
+          AEADParameters(
+            KeyParameter(legacyKey),
+            128,
+            nonce,
+            Uint8List.fromList(utf8.encode('focus-my-time/memo-vault/v1')),
+          ),
+        );
+      await MemoDatabase.saveVault({
+        ...vaultBefore,
+        'wrappedMasterKey': base64Url.encode(legacyCipher.process(masterKey)),
+        'wrapNonce': base64Url.encode(nonce),
+      });
+
+      expect(await MemoCryptoService.instance.unlockWithPassword(nonAsciiPw), isTrue);
+      MemoCryptoService.instance.lock();
+      expect(await MemoCryptoService.instance.unlockWithPassword(nonAsciiPw), isTrue);
     });
   });
 }

@@ -155,20 +155,29 @@ class MemoCryptoService {
     if (lock == null) return false;
     try {
       _validatePassword(password);
-      final salt = _decodeBase64(lock['salt']);
-      final passwordKey = await _deriveKey(password, salt);
+    } on FormatException {
+      return false;
+    }
+    final salt = _decodeBase64(lock['salt']);
+    final passwordKey = await _deriveKey(password, salt);
+    try {
       final contentKey = _open(
         ciphertext: _decodeBase64(lock['wrappedContentKey']),
         nonce: _decodeBase64(lock['wrapNonce']),
         key: passwordKey,
       );
-      _zero(passwordKey);
       _setSessionKey(folderId, contentKey);
       debugLog('unlock', 'password ok folder=$folderId');
       return true;
     } catch (e) {
-      debugLog('unlock', 'password FAILED folder=$folderId: $e');
-      return false;
+      // 迁移回退：尝试旧版 UTF-16 codeUnits 编码（v1.11.3–v1.12.0 原生端的行为）。
+      final migrated = await _tryLegacyFolderUnlock(folderId, password, lock);
+      if (!migrated) {
+        debugLog('unlock', 'password FAILED folder=$folderId: $e');
+      }
+      return migrated;
+    } finally {
+      _zero(passwordKey);
     }
   }
 
@@ -461,18 +470,24 @@ class MemoCryptoService {
     if (vault == null) return false;
     try {
       _validatePassword(password);
-      final salt = _decodeBase64(vault['salt']);
-      final passwordKey = await _deriveKey(password, salt);
+    } on FormatException {
+      return false;
+    }
+    final salt = _decodeBase64(vault['salt']);
+    final passwordKey = await _deriveKey(password, salt);
+    try {
       final master = _open(
         ciphertext: _decodeBase64(vault['wrappedMasterKey']),
         nonce: _decodeBase64(vault['wrapNonce']),
         key: passwordKey,
       );
-      _zero(passwordKey);
       _setSession(master);
       return true;
     } catch (_) {
-      return false;
+      // 迁移回退：尝试旧版 UTF-16 codeUnits 编码（v1.11.3–v1.12.0 原生端的行为）。
+      return _tryLegacyVaultUnlock(password, vault);
+    } finally {
+      _zero(passwordKey);
     }
   }
 
@@ -792,6 +807,125 @@ class MemoCryptoService {
     sw.stop();
     debugLog('kdf', 'argon2id derived in ${sw.elapsedMilliseconds}ms');
     return key;
+  }
+
+  /// 旧版密码编码（UTF-16 codeUnits）的 Argon2id 派生。
+  /// 仅在原生平台对非 ASCII 密码返回非 null 值。
+  static Future<Uint8List?> _deriveKeyLegacy(
+    String password,
+    Uint8List salt,
+  ) async {
+    final sw = Stopwatch()..start();
+    final key = await deriveArgon2idLegacyCodeUnits(
+      password: password,
+      salt: salt,
+      iterations: _kdfIterations,
+      memoryKiB: _kdfMemoryKiB,
+      lanes: _kdfLanes,
+      length: _keyLength,
+    );
+    sw.stop();
+    if (key != null) {
+      debugLog('kdf', 'argon2id legacy derived in ${sw.elapsedMilliseconds}ms');
+    }
+    return key;
+  }
+
+  /// v1.12.1 迁移：用旧版 codeUnits 编码尝试解包内容/主密钥，并用 UTF-8 编码重新包装。
+  Future<({Uint8List key, String salt, _Sealed wrapped, int revision})?>
+  _rewrapLegacyRecord({
+    required String password,
+    required Map<String, dynamic> record,
+    required String wrappedField,
+  }) async {
+    final salt = _decodeBase64(record['salt']);
+    final legacyKey = await _deriveKeyLegacy(password, salt);
+    if (legacyKey == null) return null;
+    final Uint8List secret;
+    try {
+      secret = _open(
+        ciphertext: _decodeBase64(record[wrappedField]),
+        nonce: _decodeBase64(record['wrapNonce']),
+        key: legacyKey,
+      );
+    } finally {
+      _zero(legacyKey);
+    }
+    final newSalt = _randomBytes(_saltLength);
+    final newKey = await _deriveKey(password, newSalt);
+    try {
+      final wrapped = _seal(secret, newKey);
+      final revision = ((record['configRevision'] as num?)?.toInt() ?? 0) + 1;
+      return (
+        key: secret,
+        salt: base64UrlEncode(newSalt),
+        wrapped: wrapped,
+        revision: revision,
+      );
+    } catch (_) {
+      _zero(secret);
+      rethrow;
+    } finally {
+      _zero(newKey);
+    }
+  }
+
+  /// v1.12.1 迁移：尝试用旧版 codeUnits 编码解锁文件夹锁，
+  /// 成功后自动用 UTF-8 编码重新包装内容密钥。
+  Future<bool> _tryLegacyFolderUnlock(
+    String folderId,
+    String password,
+    Map<String, dynamic> lock,
+  ) async {
+    try {
+      final migrated = await _rewrapLegacyRecord(
+        password: password,
+        record: lock,
+        wrappedField: 'wrappedContentKey',
+      );
+      if (migrated == null) return false;
+      await MemoDatabase.saveLock({
+        ...lock,
+        'salt': migrated.salt,
+        'wrappedContentKey': base64UrlEncode(migrated.wrapped.ciphertext),
+        'wrapNonce': base64UrlEncode(migrated.wrapped.nonce),
+        'configRevision': migrated.revision,
+      });
+      _setSessionKey(folderId, migrated.key);
+      debugLog('unlock', 'migrated folder=$folderId from legacy codeUnits→UTF-8');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// v1.12.1 迁移：尝试用旧版 codeUnits 编码解锁全局保险库，
+  /// 成功后自动用 UTF-8 编码重新包装主密钥。
+  Future<bool> _tryLegacyVaultUnlock(
+    String password,
+    Map<String, dynamic> vault,
+  ) async {
+    try {
+      final migrated = await _rewrapLegacyRecord(
+        password: password,
+        record: vault,
+        wrappedField: 'wrappedMasterKey',
+      );
+      if (migrated == null) return false;
+      await MemoDatabase.saveVault({
+        ...vault,
+        'salt': migrated.salt,
+        'wrappedMasterKey': base64UrlEncode(migrated.wrapped.ciphertext),
+        'wrapNonce': base64UrlEncode(migrated.wrapped.nonce),
+        'configRevision': migrated.revision,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      _setSession(migrated.key);
+      debugLog('unlock', 'migrated vault from legacy codeUnits→UTF-8');
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   static _Sealed _seal(
