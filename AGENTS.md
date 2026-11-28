@@ -8,9 +8,9 @@
 - 软删除：所有 delete 操作转为 update 设置 `deleted = 1`
 - 语言要求：与用户的沟通及对话的最终结果必须始终使用简体中文。
 
-## 低版本 macOS 的远程构建约定
+## macOS 本地与远程构建约定
 
-本机 macOS（Ventura）无法运行项目要求的 Dart 3.12 / Flutter 3.44，本地只能做静态检查。下次再遇到 macOS 版本过低、无法本机构建或运行时，**直接使用远程 Linux 服务器开发构建，不要在本地反复尝试**：
+早期在 macOS Ventura (13.7.8) 时无法运行 Dart 3.12 / Flutter 3.44，曾约定使用远程 Linux 服务器构建。目前开发机（MacBook Pro 2019 Intel）已升级至 **macOS 15.7.9 Sequoia**，可直接使用本地 Flutter 3.44.7 进行 `flutter analyze`、`flutter test` 和 `flutter build macos`（Intel x64）。远程 Linux 服务器保留用于 Web 生产构建与部署：
 
 - 服务器：`ssh root@1.12.46.222`（key 认证），`/opt/flutter` 为 Flutter 3.44.7，满足 `pubspec.yaml` 的 SDK 约束。
 - 代码传输：`git archive <branch> | ssh root@1.12.46.222 'mkdir -p <dir> && tar -x -C <dir>'`，无需服务器 git 凭证。

@@ -1563,3 +1563,34 @@ MCP 需要账号级已同步数据、鉴权和稳定的 JSON-RPC 传输。浏览
 *最后更新日期：2026-10-14*
 
 ---
+
+## 52. Intel x64 macOS 13+ 与 Sequoia 15 适配及打包约定
+
+### 52.1 背景与问题
+
+2026-05 曾适配过一版 macOS（Ventura），后因系统过旧无法安装新版 Xcode 与 Flutter 3.44.7 暂停。2026-11 主开发机升级为 macOS 15.7.9 Sequoia（Intel x64）后重新接回 macOS 支持，排查发现工程与代码存在多处漂移和隐患：
+
+1. **工程占位符与版本下限过低**：`AppInfo.xcconfig` 仍为 `com.example.tempFocus` / `FocusTime`，`project.pbxproj` 与 `Runner.xcscheme` 残留 `temp_focus.app`（导致 `RunnerTests` 的 `TEST_HOST` 路径不匹配），`MACOSX_DEPLOYMENT_TARGET` 仍为 `10.14`。
+2. **新增依赖滞后**：`v1.5.1` 之后新增的 `super_clipboard`（依赖 Rust/Cargokit 的 `super_native_extensions`）、`desktop_drop`、`sqlite3_flutter_libs`、`file_picker` 等未在 macOS 同步更新 `Podfile.lock`，且 `ephemeral/` 残留 Windows 路径。
+3. **沙盒导出与快捷方式差异**：`Release.entitlements` 开启 App Sandbox 时，`settings_page.dart` 在 `FilePicker.saveFile()` 返回后若手动追加 `.db` 后缀，会因未获精确路径授权报 `Operation not permitted`；全局快捷键 `Ctrl+T` / `Ctrl+D` 未适配 macOS `Cmd` 键；macOS 15 Sequoia 移除了旧版「Control/右键 → 打开」绕过 Gatekeeper 的入口。
+4. **本地包管理与构建架构**：Homebrew 7.0（2026-09）已停止提供 Intel x64 预编译 bottle；CI 也缺少 macOS Intel x64 `.dmg` 自动化构建任务。
+
+### 52.2 解决方案
+
+1. **工程与包名规范化**：
+   - 将 Bundle ID 固定为 `cn.dluserver.focusmytime`，显示名统一为 `FocusMyTime`，`MainMenu.xib` 替换所有 `APP_NAME` 占位符并将默认窗口调整为 `1200×760`（`MainFlutterWindow` 设置最小尺寸 `480×540`）。
+   - `project.pbxproj` 与 `Podfile`（含 `post_install`）统一将 `MACOSX_DEPLOYMENT_TARGET` 升至 `13.0`。
+   - `Release.xcconfig` 设置 `EXCLUDED_ARCHS = arm64`，使本地与 CI 仅产出单架构 Intel `x86_64` 包以减少体积和构建耗时；未来支持 Apple Silicon 时移除该行即可产出 Universal 包。
+   - 自用 GitHub Release `.dmg` 分发在 `Release.entitlements` 中关闭 `app-sandbox` 并移除未使用的通讯录权限；同时代码层面在 macOS 上保留 `NSSavePanel` 原路径不改后缀。
+2. **代码与交互适配**：
+   - `lib/app.dart` 全局快捷键 `T`/`D` 与 `task_item.dart` 菜单提示按 `PlatformInfo.isMacOS` 区分 `⌘`（`meta`）与 `Ctrl`（`control`）。
+   - `database_platform_initializer_io.dart` 在 macOS 上通过 `setDatabasesPath` 将 `focus_my_time.db` 从默认的 `~/Documents` 改存至 `~/Library/Application Support/<BundleID>`，避免污染用户文稿目录。
+   - 合并 P1/P2 备忘录唯一粘贴管道（`MemoClipboardService` + `MemoHtmlToMarkdown`），并修正设置页文案平台分支。
+3. **CI 与工具链**：
+   - 新增 `tool/package_macos_dmg.sh`，校验 `lipo -archs` 包含 `x86_64` 后用原生 `hdiutil` 生成 `FocusMyTime-macOS-x64-v<版本>.dmg`。
+   - `.github/workflows/release.yml` 增加 `macos-15-intel` 任务并显式安装 Rust `x86_64-apple-darwin`。
+   - 本地开发绕开已停止 Intel bottle 的 Homebrew，采用「Xcode + 官方 Flutter 3.44.7 x64 + rustup + MacPorts (`ruby33` + `cocoapods`)」方案；`README.md` 记录 macOS 15 `xattr -cr` 与「系统设置 → 仍要打开」信任方法。
+
+*最后更新日期：2026-11-28*
+
+---
