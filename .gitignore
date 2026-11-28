@@ -61,3 +61,4 @@ app.*.map.json
 .env.*
 !.env.example
 .venv-font/
+/*.dmg

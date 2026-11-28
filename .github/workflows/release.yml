@@ -26,6 +26,9 @@ jobs:
           - os: windows-2022
             platform: windows
             artifactName: FocusMyTime-Windows-Setup
+          - os: macos-15-intel
+            platform: macos
+            artifactName: FocusMyTime-macOS-x64
           - os: ubuntu-latest
             platform: android
             artifactName: FocusMyTime-Android
@@ -75,6 +78,27 @@ jobs:
         if: matrix.platform == 'windows'
         run: flutter config --enable-windows-desktop
 
+      - name: Enable macOS desktop
+        if: matrix.platform == 'macos'
+        run: flutter config --enable-macos-desktop
+
+      - name: Install Rust toolchain (super_clipboard / Cargokit)
+        if: matrix.platform == 'macos'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        if: matrix.platform == 'macos'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Set up JDK 21 (Android Gradle compatibility)
         if: matrix.platform == 'android'
         uses: actions/setup-java@v4
@@ -120,6 +144,19 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DInstallerBaseName="FocusMyTime-Windows-Setup-$env:RELEASE_VERSION" windows\packaging\inno_setup.iss'
+
+      - name: Build macOS Intel x64 application
+        if: matrix.platform == 'macos'
+        run: flutter build macos --release
+
+      - name: Package macOS Intel x64 DMG
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          chmod +x tool/package_macos_dmg.sh
+          tool/package_macos_dmg.sh \
+            "build/macos/Build/Products/Release/FocusMyTime.app" \
+            "FocusMyTime-macOS-x64-$RELEASE_VERSION.dmg"
 
       - name: Build Android APK
         if: matrix.platform == 'android'
