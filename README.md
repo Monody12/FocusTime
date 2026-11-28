@@ -74,7 +74,11 @@
 | 音频 | audioplayers |
 | 同步服务 | LWW 增量同步协议 |
 
-### 🚀 最近更新 (v1.12.0)
+### 🚀 最近更新 (v1.12.1)
+- **跨端加密口令一致性修复**：统一原生端（`hashlib`）与 Web 端（`hash-wasm`）Argon2id 口令编码为 UTF-8，修复非 ASCII 口令（中文、emoji 等）在 Web 与桌面/移动端之间不通用的问题；对 `v1.11.3`–`v1.12.0` 原生端创建的非 ASCII 旧锁、全局保险库及账号托管密钥，首次解锁时自动回退兼容并重包装迁移为 UTF-8，同时使文件夹锁查询按时间确定性排序。
+- **Android APK 瘦身**：Android 构建配置收窄为仅打包 `arm64-v8a` 单架构，显著减小发布 APK 体积。
+
+### 🚀 历史更新 (v1.12.0)
 - **Intel x64 macOS 正式支持**：适配 macOS 13.0+ (Ventura/Sonoma/Sequoia) Intel x64 构建与 `.dmg` 镜像打包（Bundle ID 规范为 `cn.dluserver.focusmytime`，默认窗口与 `FocusMyTime` 菜单命名修复），SQLite 数据改存至 `~/Library/Application Support/cn.dluserver.focusmytime/`，快捷键适配 `⌘T` / `⌘D`，修复 macOS 导出 `.db` 路径与自用分发设置，并新增 GitHub Actions `macos-15-intel` 自动构建产物 `FocusMyTime-macOS-x64-v*.dmg`。
 - **备忘录富文本与多格式粘贴**：新增 `MemoClipboardService` 与 `MemoHtmlToMarkdown`，统一桌面与 Web 唯一粘贴管道与 300ms 去重锁；支持剪贴板 PNG/JPEG/GIF/WebP/BMP 转存、网页 HTML 转 GFM Markdown、图文同时粘贴、选区替换、阅读模式按 `⌘/Ctrl+V` 直接切入编辑并粘贴，以及右键「粘贴」接管。
 - **质量与构建可靠性**：修复 Web 端与备忘录目录锁对话框的静态分析告警，并发数据库单元测试隔离至独立临时目录，确保 `flutter analyze` 与 `flutter test` 全绿通过。
@@ -490,4 +494,4 @@ pm2 start ecosystem.config.js
 
 ## 版本
 
-当前版本：v1.12.0 (Intel x64 macOS 支持与备忘录粘贴管道)
+当前版本：v1.12.1 (跨端加密口令 UTF-8 统一与 Android arm64-v8a 瘦身)

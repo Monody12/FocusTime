@@ -1594,3 +1594,31 @@ MCP 需要账号级已同步数据、鉴权和稳定的 JSON-RPC 传输。浏览
 *最后更新日期：2026-11-28*
 
 ---
+
+## 53. 跨端非 ASCII 口令不一致与旧版自动迁移（v1.12.1）
+
+### 53.1 问题现象
+
+同一个包含中文或 emoji 的备忘录文件夹锁密码，在 Web 端设置后无法在桌面/Android 客户端解锁，反之亦然；纯 ASCII 密码则两端正常。
+
+### 53.2 根因
+
+`v1.11.3` 拆分平台 KDF 后端时：
+- **Web 端**（`kdf_backend_web.dart`）将 Dart `String` 通过 `.toJS` 传给 `hash-wasm` 的 `argon2id`，`hash-wasm` 内部按 **UTF-8** 字节编码；
+- **原生端**（`kdf_backend_io.dart`）误用了 `password.codeUnits`（Dart UTF-16 码元序列）直接传给 `hashlib` `Argon2.convert(...)`，而早期 `pointycastle` 版本也一直使用的是 `utf8.encode(password)`。
+
+纯 ASCII 字符的 UTF-16 码元与 UTF-8 字节相同因此无感知；一旦口令含非 ASCII 字符，两边派生出的 32 字节密钥完全不同。`MemoEscrowService` 账号托管密钥派生同样受此影响。
+
+### 53.3 解决方案
+
+1. **统一编码**：`kdf_backend_io.dart` 中 `deriveArgon2id` 统一改为 `utf8.encode(password)`，经 `web/hash-wasm-argon2.min.js` 与 `pointycastle` RFC 9106 实测逐字节一致。
+2. **无感兼容迁移**：保留 `deriveArgon2idLegacyCodeUnits`（纯 ASCII 直接返回 `null` 跳过计算）。`unlockFolderWithPassword`、`unlockWithPassword` 与 `MemoEscrowService.unlockFolder` 在 UTF-8 解锁失败时自动回退尝试旧编码；解锁成功后立即用新随机盐与 UTF-8 密钥重新包装落库并递增 `configRevision`，后续即可跨所有平台通用。
+3. **查询确定性**：`MemoDatabase.getLockForFolder` 增加 `ORDER BY updated_at DESC, created_at DESC`，消除多端并发建锁同步后的读取不确定性。
+
+### 53.4 教训
+
+跨端或跨实现的密码学原语封装必须以明确的字节序列（`Uint8List` + `utf8.encode`）作为边界，严禁直接把语言字符串码元（`.codeUnits`）当字节流传入 KDF，并在单测中纳入含中文与 surrogate-pair emoji 的跨实现向量对拍。
+
+*最后更新日期：2026-11-28*
+
+---
