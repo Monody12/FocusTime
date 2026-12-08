@@ -78,6 +78,91 @@ class WebReminderOverlay extends StatelessWidget {
   }
 }
 
+/// 应用内响铃浮条：macOS / Android 响铃期间显示醒目的「关闭铃声」按钮。
+///
+/// 系统通知可能被划掉、折叠或被专注模式拦截，这里提供始终可见的停音入口。
+class AlarmBannerOverlay extends StatelessWidget {
+  const AlarmBannerOverlay({
+    super.key,
+    required this.topInset,
+    required this.isMobile,
+    this.alarmListenable,
+    this.onStop,
+  });
+
+  final double topInset;
+  final bool isMobile;
+  final ValueListenable<ActiveAlarmBanner?>? alarmListenable;
+  final VoidCallback? onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<ActiveAlarmBanner?>(
+      valueListenable:
+          alarmListenable ?? TimerNotificationService.activeAlarm,
+      builder: (context, alarm, _) {
+        // 与 WebReminderOverlay 同理：必须始终返回 Positioned，
+        // 否则零尺寸非定位子项会导致 Stack 主体塌缩。
+        return Positioned(
+          top: topInset + 68,
+          left: isMobile ? 12 : 240,
+          right: 12,
+          child: alarm == null
+              ? const SizedBox.shrink()
+              : Material(
+                  elevation: 8,
+                  borderRadius: BorderRadius.circular(12),
+                  color: context.appColors.surfaceElevated,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.notifications_active),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                alarm.title,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                alarm.isPersistent
+                                    ? (alarm.body.isEmpty
+                                          ? '常驻闹钟响铃中'
+                                          : '${alarm.body}（常驻响铃中）')
+                                    : alarm.body,
+                                style: Theme.of(context).textTheme.bodyMedium,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('alarm-banner-stop'),
+                          onPressed: onStop ?? _defaultStop,
+                          icon: const Icon(Icons.notifications_off_outlined),
+                          label: const Text('关闭铃声'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+        );
+      },
+    );
+  }
+
+  static void _defaultStop() {
+    TimerNotificationService.stopAlarm();
+  }
+}
+
 class FocusMyTimeApp extends ConsumerStatefulWidget {
   const FocusMyTimeApp({super.key});
 
@@ -694,6 +779,7 @@ class _FocusMyTimeAppState extends ConsumerState<FocusMyTimeApp>
               ),
             ),
           WebReminderOverlay(topInset: topInset, isMobile: isMobile),
+          AlarmBannerOverlay(topInset: topInset, isMobile: isMobile),
         ],
       ),
     );

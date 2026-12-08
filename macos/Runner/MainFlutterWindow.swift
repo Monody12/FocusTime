@@ -1,6 +1,7 @@
 import Cocoa
 import FlutterMacOS
 import EventKit
+import UserNotifications
 
 /// macOS 主窗口控制器，同时承担 EventKit 日历桥接职责。
 ///
@@ -15,6 +16,13 @@ import EventKit
 class MainFlutterWindow: NSWindow {
   /// EventKit 事件存储实例，所有日历操作都通过它完成
   let eventStore = EKEventStore()
+
+  /// 通知中心代理包装层，负责把「用户划掉通知」转发给 Dart 层。
+  /// 用 AnyObject? 以兼容 @available(macOS 10.14, *) 的类型。
+  private var notificationDismissProxy: AnyObject?
+
+  /// 通知划掉回调通道（需要在插件初始化后再次确认代理已安装）
+  private var notificationDismissChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -33,7 +41,47 @@ class MainFlutterWindow: NSWindow {
       self.handleCalendarMethodCall(call: call, result: result)
     }
 
+    // 注册通知划掉 MethodChannel，让「划掉通知」等同于「关闭铃声」
+    let dismissChannel = FlutterMethodChannel(name: "com.focusmytime.notification_dismiss", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    notificationDismissChannel = dismissChannel
+    dismissChannel.setMethodCallHandler { [weak self] (call, result) in
+      guard let self = self else { return }
+      self.handleNotificationDismissMethodCall(call: call, result: result)
+    }
+    if #available(macOS 10.14, *) {
+      self.installNotificationDismissProxy(channel: dismissChannel)
+    }
+
     super.awakeFromNib()
+  }
+
+  /// 安装通知中心代理包装层（幂等）
+  ///
+  /// flutter_local_notifications 在插件注册时把 center.delegate 设为它自己，
+  /// 这里在它外面包一层：点击/按钮继续交给插件处理，划掉通知额外通知 Dart 层。
+  @available(macOS 10.14, *)
+  private func installNotificationDismissProxy(channel: FlutterMethodChannel) {
+    let center = UNUserNotificationCenter.current()
+    if center.delegate is NotificationDismissProxy {
+      return
+    }
+    let proxy = NotificationDismissProxy(wrappedDelegate: center.delegate, channel: channel)
+    notificationDismissProxy = proxy
+    center.delegate = proxy
+  }
+
+  /// 通知划掉通道的方法分发
+  func handleNotificationDismissMethodCall(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "installDismissProxy":
+      if #available(macOS 10.14, *), let channel = notificationDismissChannel {
+        installNotificationDismissProxy(channel: channel)
+      }
+      result(nil)
+
+    default:
+      result(FlutterMethodNotImplemented)
+    }
   }
 
   /// 日历 MethodChannel 统一分发器
@@ -231,5 +279,54 @@ class MainFlutterWindow: NSWindow {
       return value.int64Value
     }
     return nil
+  }
+}
+
+/// UNUserNotificationCenter 代理包装层
+///
+/// flutter_local_notifications 不处理「用户划掉通知」（UNNotificationDismissActionIdentifier），
+/// 这里拦截该动作并通过 MethodChannel 通知 Dart 层停止铃声，其余动作原样转发给插件。
+@available(macOS 10.14, *)
+final class NotificationDismissProxy: NSObject, UNUserNotificationCenterDelegate {
+  private let wrappedDelegate: UNUserNotificationCenterDelegate?
+  private let channel: FlutterMethodChannel
+
+  private let willPresentSelector = #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))
+  private let didReceiveSelector = #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))
+
+  init(wrappedDelegate: UNUserNotificationCenterDelegate?, channel: FlutterMethodChannel) {
+    self.wrappedDelegate = wrappedDelegate
+    self.channel = channel
+    super.init()
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    if let delegate = wrappedDelegate, delegate.responds(to: willPresentSelector) {
+      delegate.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
+    } else {
+      completionHandler([])
+    }
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+    if response.actionIdentifier == UNNotificationDismissActionIdentifier {
+      let request = response.notification.request
+      var arguments: [String: Any] = [:]
+      if let notificationId = Int(request.identifier) {
+        arguments["notificationId"] = notificationId
+      }
+      if let payload = request.content.userInfo["payload"] as? String {
+        arguments["payload"] = payload
+      }
+      DispatchQueue.main.async {
+        self.channel.invokeMethod("onNotificationDismissed", arguments: arguments)
+      }
+    }
+
+    if let delegate = wrappedDelegate, delegate.responds(to: didReceiveSelector) {
+      delegate.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
+    } else {
+      completionHandler()
+    }
   }
 }

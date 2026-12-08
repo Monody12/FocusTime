@@ -194,6 +194,8 @@ class TimerNotifier extends StateNotifier<TimerState> {
     dev.log('[TimerNotifier] 接收到通知动作: $action');
 
     if (action.startsWith('action:start_focus_task:')) {
+      // 先停铃，防止任务未找到时铃声一直响
+      TimerNotificationService.stopAlarm();
       final taskId = action.replaceFirst('action:start_focus_task:', '');
       final task = _ref
           .read(taskProvider)
@@ -207,6 +209,7 @@ class TimerNotifier extends StateNotifier<TimerState> {
     }
 
     if (action.startsWith('action:snooze_reminder:')) {
+      TimerNotificationService.stopAlarm();
       final taskId = action.replaceFirst('action:snooze_reminder:', '');
       final nextReminder = AppTime.now().add(
         Duration(minutes: state.snoozeDurationMinutes),

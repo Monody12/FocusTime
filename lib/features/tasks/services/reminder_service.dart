@@ -4,6 +4,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -23,8 +24,9 @@ class ReminderService {
   static const int _fnvOffsetBasis = 0x811C9DC5;
   static const int _fnvPrime = 0x01000193;
 
-  static final FlutterLocalNotificationsPlugin _localPlugin =
-      FlutterLocalNotificationsPlugin();
+  // 与 TimerNotificationService 共享同一个插件实例和初始化配置
+  static FlutterLocalNotificationsPlugin get _localPlugin =>
+      TimerNotificationService.localNotifier;
   static WindowsNotification? _winNotifier;
   static bool _initialized = false;
 
@@ -90,50 +92,10 @@ class ReminderService {
     }
 
     // 2. 初始化本地通知 (Android & macOS)
-    if (PlatformInfo.isAndroid) {
-      const AndroidInitializationSettings initializationSettingsAndroid =
-          AndroidInitializationSettings('@mipmap/ic_launcher');
-
-      const DarwinInitializationSettings initializationSettingsDarwin =
-          DarwinInitializationSettings(
-            requestSoundPermission: true,
-            requestBadgePermission: true,
-            requestAlertPermission: true,
-          );
-
-      const InitializationSettings initializationSettings =
-          InitializationSettings(
-            android: initializationSettingsAndroid,
-            macOS: initializationSettingsDarwin,
-          );
-
-      await _localPlugin.initialize(initializationSettings);
-
-      // 创建提醒专用的通知渠道
-      const AndroidNotificationChannel channel = AndroidNotificationChannel(
-        'task_reminders',
-        '任务提醒',
-        description: '用于发送定时任务提醒',
-        importance: Importance.max,
-        playSound: true,
-        enableVibration: true,
-      );
-      await _localPlugin
-          .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin
-          >()
-          ?.createNotificationChannel(channel);
-    } else if (PlatformInfo.isMacOS) {
-      // macOS 初始化
-      const DarwinInitializationSettings initializationSettingsDarwin =
-          DarwinInitializationSettings(
-            requestSoundPermission: true,
-            requestBadgePermission: true,
-            requestAlertPermission: true,
-          );
-      const InitializationSettings initializationSettings =
-          InitializationSettings(macOS: initializationSettingsDarwin);
-      await _localPlugin.initialize(initializationSettings);
+    // 复用 TimerNotificationService 的初始化（含通知渠道与 macOS 分类按钮），
+    // 同一个插件实例重复 initialize 会覆盖通知点击回调，因此不再单独初始化。
+    if (PlatformInfo.isAndroid || PlatformInfo.isMacOS) {
+      await TimerNotificationService.initialize();
     }
 
     // 3. 初始化 Windows 通知客户端
@@ -572,6 +534,7 @@ class ReminderService {
     DateTime scheduledTime,
   ) async {
     final int notificationId = _notificationIdForTask(task.id);
+    final _AlarmSettings settings = await _loadAlarmSettings();
 
     // 先取消旧调度再创建新的，防止部分 OEM 设备出现重复通知
     await _localPlugin.cancel(notificationId);
@@ -582,6 +545,7 @@ class ReminderService {
         task: task,
         scheduledTime: scheduledTime,
         scheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        soundEnabled: settings.soundEnabled,
       );
     } on PlatformException catch (e) {
       if (!PlatformInfo.isAndroid) rethrow;
@@ -591,6 +555,7 @@ class ReminderService {
         task: task,
         scheduledTime: scheduledTime,
         scheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        soundEnabled: settings.soundEnabled,
       );
     }
     if (PlatformInfo.isMacOS) {
@@ -610,19 +575,24 @@ class ReminderService {
     return hash == 0 ? 1 : hash;
   }
 
+  /// 读取用户的提醒声音与铃声持续时间设置
+  static Future<_AlarmSettings> _loadAlarmSettings() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    return _AlarmSettings(
+      soundEnabled: prefs.getBool('soundEnabled') ?? true,
+      notificationDuration: prefs.getString('notificationDuration') ?? 'long',
+    );
+  }
+
   static Future<void> _zonedScheduleLocalNotification({
     required int notificationId,
     required TaskItem task,
     required DateTime scheduledTime,
     required AndroidScheduleMode scheduleMode,
+    required bool soundEnabled,
   }) async {
-    await _localPlugin.zonedSchedule(
-      notificationId,
-      '任务提醒',
-      task.title,
-      tz.TZDateTime.from(scheduledTime, tz.local),
-      const NotificationDetails(
-        android: AndroidNotificationDetails(
+    const AndroidNotificationDetails androidDetails =
+        AndroidNotificationDetails(
           'task_reminders',
           '任务提醒',
           channelDescription: '用于发送定时任务提醒',
@@ -632,16 +602,22 @@ class ReminderService {
           fullScreenIntent: true,
           category: AndroidNotificationCategory.alarm,
           audioAttributesUsage: AudioAttributesUsage.alarm,
-        ),
-        macOS: DarwinNotificationDetails(
-          presentAlert: true,
-          presentBadge: true,
-          presentSound: true,
-          presentBanner: true,
-          presentList: true,
-          interruptionLevel: InterruptionLevel.timeSensitive,
-        ),
-      ),
+        );
+    final DarwinNotificationDetails darwinDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: soundEnabled,
+      presentBanner: true,
+      presentList: true,
+      interruptionLevel: InterruptionLevel.timeSensitive,
+      categoryIdentifier: TimerNotificationService.taskReminderCategoryId,
+    );
+    await _localPlugin.zonedSchedule(
+      notificationId,
+      '任务提醒',
+      task.title,
+      tz.TZDateTime.from(scheduledTime, tz.local),
+      NotificationDetails(android: androidDetails, macOS: darwinDetails),
       androidScheduleMode: scheduleMode,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
@@ -652,7 +628,7 @@ class ReminderService {
   /// 为 macOS 调度应用内响铃定时器
   ///
   /// macOS 的系统通知不支持类似 Android 的全屏闹钟体验，
-  /// 因此在系统通知触发的同时，用应用内 Timer 补充播放循环闹钟铃声。
+  /// 因此在系统通知触发的同时，用应用内 Timer 补充播放闹钟铃声。
   /// 注意：仅在 APP 运行期间有效，APP 退出后定时器消失。
   static void _scheduleMacOsAlarmTimer(TaskItem task, DateTime scheduledTime) {
     // 取消旧的定时器（如果存在），防止修改提醒时间后重复触发
@@ -663,8 +639,19 @@ class ReminderService {
 
     _macOsAlarmTimers[task.id] = Timer(duration, () async {
       _macOsAlarmTimers.remove(task.id);
-      // 触发循环闹钟铃声，直到用户手动关闭
-      await TimerNotificationService.playAlarmSound(loop: true);
+      // 到点时动态读取设置，确保用户修改声音/持续时间后立即生效
+      try {
+        final _AlarmSettings settings = await _loadAlarmSettings();
+        await TimerNotificationService.triggerTaskReminderAlarm(
+          title: '任务提醒',
+          body: task.title,
+          soundEnabled: settings.soundEnabled,
+          duration: settings.notificationDuration,
+          notificationId: _notificationIdForTask(task.id),
+        );
+      } catch (e) {
+        dev.log('[ReminderService] 任务提醒响铃失败: ${task.title}, $e');
+      }
     });
   }
 
@@ -868,6 +855,7 @@ class ReminderService {
   /// 触发一个立即生效的系统闹钟提醒（全屏、高优先级）
   static Future<void> triggerTestAlarm() async {
     if (!_initialized) await initialize();
+    _AlarmSettings settings;
 
     if (PlatformInfo.isWeb) {
       await TimerNotificationService.triggerAlarm(
@@ -881,12 +869,14 @@ class ReminderService {
     }
 
     if (PlatformInfo.isMacOS) {
+      settings = await _loadAlarmSettings();
+      // 测试时始终发声以便验证铃声，但持续时间遵循用户设置且可关闭
       await TimerNotificationService.triggerAlarm(
         title: '测试系统闹钟',
         body: '这是一条模拟任务到期的响铃提醒测试。',
         soundEnabled: true,
         phase: 'focus',
-        duration: 'long',
+        duration: settings.notificationDuration,
       );
       return;
     }
@@ -918,4 +908,15 @@ class ReminderService {
       );
     }
   }
+}
+
+/// 用户的提醒声音设置
+class _AlarmSettings {
+  const _AlarmSettings({
+    required this.soundEnabled,
+    required this.notificationDuration,
+  });
+
+  final bool soundEnabled;
+  final String notificationDuration;
 }
