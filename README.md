@@ -74,7 +74,11 @@
 | 音频 | audioplayers |
 | 同步服务 | LWW 增量同步协议 |
 
-### 🚀 最近更新 (v1.12.1)
+### 🚀 最近更新 (v1.12.2)
+- **macOS 提示音无法关闭修复**：对齐「通知持续时间」三档响铃语义（短 = 单遍 2 秒自动停；长/默认 = 循环 10 秒自动停；常驻 = 持续循环直到手动关闭），任务定时提醒与测试闹钟同步遵循声音开关与持续时间设置。
+- **macOS 多入口停铃**：统一 `TimerNotificationService` 与 `ReminderService` 共用单一 `FlutterLocalNotificationsPlugin` 实例避免回调被覆盖；为 macOS 通知注册带「关闭铃声 / 开始休息 / 继续专注 / 稍后提醒」按钮的分类；在 `MainFlutterWindow.swift` 中新增 `NotificationDismissProxy` 拦截划掉通知（`×`）即停铃；新增应用内全局 `AlarmBannerOverlay` 响铃浮条提供随时可见的「关闭铃声」按钮。
+
+### 🚀 历史更新 (v1.12.1)
 - **跨端加密口令一致性修复**：统一原生端（`hashlib`）与 Web 端（`hash-wasm`）Argon2id 口令编码为 UTF-8，修复非 ASCII 口令（中文、emoji 等）在 Web 与桌面/移动端之间不通用的问题；对 `v1.11.3`–`v1.12.0` 原生端创建的非 ASCII 旧锁、全局保险库及账号托管密钥，首次解锁时自动回退兼容并重包装迁移为 UTF-8，同时使文件夹锁查询按时间确定性排序。
 - **Android APK 瘦身**：Android 构建配置收窄为仅打包 `arm64-v8a` 单架构，显著减小发布 APK 体积。
 
@@ -494,4 +498,4 @@ pm2 start ecosystem.config.js
 
 ## 版本
 
-当前版本：v1.12.1 (跨端加密口令 UTF-8 统一与 Android arm64-v8a 瘦身)
+当前版本：v1.12.2 (macOS 提示音停铃与三档响铃策略修复)

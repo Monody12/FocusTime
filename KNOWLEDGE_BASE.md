@@ -1622,3 +1622,42 @@ MCP 需要账号级已同步数据、鉴权和稳定的 JSON-RPC 传输。浏览
 *最后更新日期：2026-11-28*
 
 ---
+
+## 54. macOS 提示音无法关闭与多入口停铃修复（v1.12.2）
+
+### 54.1 问题现象
+
+在 macOS 桌面端使用默认设置时，无论是专注/休息倒计时结束，还是任务设定的定时提醒到点，提示音都会无限循环响铃；既不会像 Windows 那样在非「常驻」模式下自动停止，也无法通过点击或关闭系统通知停铃，且应用内缺少直接的停止响铃入口，用户只能彻底退出并重启应用才能静音。
+
+### 54.2 根因
+
+本次问题由 5 个叠加缺陷共同引发：
+
+1. **默认档位 `'long'` 在 macOS 被判为无限循环**：`notificationDuration` 默认值为 `'long'`；Windows 下 `'long'` 走 `scenario="reminder"` 由系统自动停止，而 macOS 侧 `triggerAlarm` 使用 `duration != 'short'` 直接开启 `ReleaseMode.loop` 且无超时定时器，导致默认档位与 `'persistent'` 一样无限响铃。
+2. **任务定时提醒硬编码无限循环**：`ReminderService._scheduleMacOsAlarmTimer` 到点时无视用户的 `soundEnabled` 和 `notificationDuration` 设置，直接写死 `TimerNotificationService.playAlarmSound(loop: true)`。
+3. **双 `FlutterLocalNotificationsPlugin` 实例初始化互相覆盖回调**：`main.dart` 先执行 `TimerNotificationService.initialize()` 注册了 `onDidReceiveNotificationResponse`，紧接着 `ReminderService.initialize()` 用第二个插件实例再次调用 `initialize(...)` 且未传回调，覆盖清空了 macOS 底层单例 `MethodChannel` 的通知响应回调。
+4. **macOS 通知缺少操作按钮且底层插件吞掉关闭事件**：`DarwinInitializationSettings` 未注册任何 `DarwinNotificationCategory`，计时通知 `payload` 写死为 `'action:none'`；同时 `flutter_local_notifications` 17.2.4 macOS 原生 Swift 代码在收到 `UNNotificationDismissActionIdentifier`（用户点通知右上角 `×` 划掉通知）时直接调用 `completionHandler()` 而未转发给 Dart。
+5. **App 内无全局停铃 UI 且清理范围过窄**：`WebReminderOverlay` 仅用于 Web 端，macOS 响铃时缺乏直接可见的停铃按钮；`stopAlarm()` 原仅调用 `cancel(0)`，无法同步清除任务提醒通知。
+
+### 54.3 解决方案
+
+1. **共享单一通知插件实例**：`TimerNotificationService` 暴露 `localNotifier` 并以并发安全的幂等 `initialize()` 统一注册 Android 渠道与 macOS 3 组 `DarwinNotificationCategory`（`timer_focus_complete`、`timer_break_complete`、`task_reminder`，均带「关闭铃声」按钮与 `customDismissAction`）；`ReminderService` 复用该实例，不再二次 `initialize`。
+2. **明确三档响铃策略（纯函数 `resolvePlaybackPlan`）**：
+   - `short`：单遍播放 `alarm.wav`（2 秒）后通过 `onPlayerComplete` 自动收起响铃状态；
+   - `long`（默认及未知值兜底）：循环播放 10 秒后由可取消定时器自动调用 `stopAlarm(clearNotifications: false)`（停音并收起浮条，保留通知中心记录）；
+   - `persistent`：持续循环直到用户手动关闭。
+   - 任务定时提醒与 macOS 测试闹钟均实时读取 `SharedPreferences` 中的 `soundEnabled` 与 `notificationDuration` 走同一策略。
+3. **补齐 macOS 通知多入口停铃**：
+   - 统一纯函数 `resolveNotificationAction`：点击「关闭铃声」、直接点击通知主体、或点击「开始休息 / 继续专注 / 稍后提醒」均先立即停铃再分发动作（仅清除当前响铃/交互对应的通知，不误清其他未读任务提醒）。
+   - 在 `macos/Runner/MainFlutterWindow.swift` 中新增 `NotificationDismissProxy` 包装 `UNUserNotificationCenter.current().delegate`：拦截 `UNNotificationDismissActionIdentifier` 并经 `com.focusmytime.notification_dismiss` MethodChannel 通知 Dart 立即停铃，其他代理回调原样转发。
+4. **新增应用内全局响铃浮条**：在 `lib/app.dart` 中新增 `AlarmBannerOverlay`（始终返回 `Positioned` 防止 Stack 塌缩），非 Web 平台响铃期间展示标题/内容及醒目的「关闭铃声」按钮，停铃后自动消失。
+
+### 54.4 教训
+
+- `flutter_local_notifications` 在各平台底层共享全局 MethodChannel 与系统通知代理，一个应用内必须仅维护单个初始化入口，禁止多个服务各自调用 `initialize()`。
+- 跨平台设置项（如 `short` / `long` / `persistent`）必须在纯函数中显式定义每档行为，避免用 `!= 'short'` 这类否定判断把默认档位意外并入无限循环，并对未知值给出安全自动停止兜底。
+- 使用原生插件处理系统通知交互前，应直接核对插件原生 Swift/Kotlin 源码确认系统事件（如 `UNNotificationDismissActionIdentifier`）是否真的透传给 Dart，必要时通过非侵入式代理转发补齐。
+
+*最后更新日期：2026-12-08*
+
+---
