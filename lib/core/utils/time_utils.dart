@@ -31,6 +31,16 @@ String formatTime(int totalSeconds) {
   return (durationMinutes: durationMinutes, targetTime: nextTarget);
 }
 
+/// 任务模式倒计时的剩余秒数：预计分钟 × 60 − 已专注秒数。
+/// 剩余不足 0 秒时返回 0，由调用方走超时分支。
+int calculateTaskRemainingSeconds(int expectedMinutes, int spentSeconds) {
+  final remainingSeconds = expectedMinutes * 60 - spentSeconds;
+  if (remainingSeconds <= 0) {
+    return 0;
+  }
+  return remainingSeconds;
+}
+
 String formatDate(DateTime date) {
   return AppTime.formatDate(date);
 }

@@ -107,4 +107,26 @@ void main() {
       expect(formatTimeOfDay(date), '00:00');
     });
   });
+
+  group('calculateTaskRemainingSeconds', () {
+    test('预计 30 分钟，已专注 10 分 30 秒时剩余 1170 秒', () {
+      const spentSeconds = 10 * 60 + 30;
+      expect(calculateTaskRemainingSeconds(30, spentSeconds), 1170);
+    });
+
+    test('已专注刚好等于预计时剩余 0', () {
+      expect(calculateTaskRemainingSeconds(30, 30 * 60), 0);
+    });
+
+    test('已专注超过预计时剩余 0', () {
+      expect(calculateTaskRemainingSeconds(30, 30 * 60 + 1), 0);
+    });
+
+    test('预计为 0 或负数时剩余 0', () {
+      expect(calculateTaskRemainingSeconds(0, 0), 0);
+      expect(calculateTaskRemainingSeconds(0, 600), 0);
+      expect(calculateTaskRemainingSeconds(-5, 0), 0);
+    });
+  });
 }
+

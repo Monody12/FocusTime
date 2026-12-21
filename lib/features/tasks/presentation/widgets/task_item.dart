@@ -134,16 +134,6 @@ class _TaskItemWidgetState extends ConsumerState<TaskItemWidget> {
                   color: context.appColors.textSecondary,
                 ),
               ),
-            // 重要图标
-            if (widget.task.isImportant)
-              Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: AppIcon(
-                  AppIcons.importantFilled,
-                  size: AppIconSizes.compact,
-                  color: context.appColors.warning,
-                ),
-              ),
             // 截止日期
             if (widget.task.dueDate != null)
               Padding(
@@ -197,6 +187,25 @@ class _TaskItemWidgetState extends ConsumerState<TaskItemWidget> {
                     size: AppIconSizes.nav,
                     color: context.appColors.textSecondary,
                   ),
+                ),
+              ),
+            // 只有已标记重要才显示实心星。未重要不放空心星，标记仍走右键菜单或拖到「重要」。
+            if (widget.task.isImportant)
+              IconButton(
+                onPressed: () =>
+                    taskNotifier.toggleTaskImportant(widget.task.id),
+                tooltip: '取消标记为重要',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(32, 32),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: AppIcon(
+                  AppIcons.importantFilled,
+                  size: AppIconSizes.nav,
+                  color: context.appColors.warning,
                 ),
               ),
           ],

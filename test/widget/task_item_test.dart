@@ -111,4 +111,73 @@ void main() {
       expect(find.byType(LongPressDraggable<String>), findsOneWidget);
     });
   });
+
+  group('重要星标', () {
+    final task = TaskItem(
+      id: 'star-task',
+      listId: 'list-1',
+      title: '未标记重要的任务',
+      completed: false,
+      sortOrder: 0,
+      isMyDay: false,
+      createdAt: 1,
+      updatedAt: 1,
+    );
+
+    testWidgets('未重要的任务不显示空心星', (tester) async {
+      await pumpStarTask(tester, task);
+
+      expect(find.byTooltip('标记为重要'), findsNothing);
+      expect(find.byTooltip('取消标记为重要'), findsNothing);
+      expect(find.byIcon(Icons.star_border), findsNothing);
+    });
+
+    testWidgets('已重要的任务星标 tooltip 变为「取消标记为重要」', (tester) async {
+      await pumpStarTask(tester, task.copyWith(isImportant: true));
+
+      expect(find.byTooltip('取消标记为重要'), findsOneWidget);
+      expect(find.byTooltip('标记为重要'), findsNothing);
+    });
+
+    testWidgets('点击星标不会冒泡成打开任务', (tester) async {
+      int openTaskTapCount = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: Scaffold(
+              body: TaskItemWidget(
+                task: task.copyWith(isImportant: true),
+                isSelected: false,
+                onTap: () => openTaskTapCount++,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byTooltip('取消标记为重要'));
+      await tester.pump();
+
+      expect(openTaskTapCount, 0);
+    });
+  });
 }
+
+Future<void> pumpStarTask(WidgetTester tester, TaskItem task) {
+  return tester.pumpWidget(
+    ProviderScope(
+      child: MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: Scaffold(
+          body: TaskItemWidget(
+            task: task,
+            isSelected: false,
+            onTap: () {},
+          ),
+        ),
+      ),
+    ),
+  );
+}
+

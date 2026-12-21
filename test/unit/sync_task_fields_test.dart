@@ -846,4 +846,131 @@ void main() {
 
     await AppDatabase.deleteList(listId);
   });
+
+  // ========== isImportant 缺少字段版本时的回退版本 ==========
+
+  Future<void> removeImportantFieldVersion(String taskId) async {
+    final db = await AppDatabase.database;
+    await db.delete(
+      'sync_field_versions',
+      where: "table_name = 'tasks' AND record_id = ? AND field_name = 'isImportant'",
+      whereArgs: [taskId],
+    );
+  }
+
+  test('未记账的 isImportant=false 上传时用创建时间当版本，不会盖掉别的设备的 true',
+      () async {
+    final task = await AppDatabase.createTask(
+      listId: 'system-all-tasks',
+      title: '重要标记测试',
+    );
+    final taskId = task['id'] as String;
+    final createdAt = task['createdAt'] as int;
+
+    await AppDatabase.updateTask(taskId, {'isImportant': true});
+    final markedPayload = await AppDatabase.getSyncPayload(0);
+    final markedRecord = markedPayload['tasks']!.firstWhere(
+      (record) => record['id'] == taskId,
+    );
+    final markedData = syncData(markedRecord);
+    final importantStarVersion =
+        (markedData['_fieldUpdatedAt'] as Map)['isImportant'] as int;
+    expect(importantStarVersion, greaterThan(createdAt));
+
+    // 模拟一台从未给 isImportant 记账的设备：本地仍是 false，之后只改标题。
+    await removeImportantFieldVersion(taskId);
+    final db = await AppDatabase.database;
+    await db.update('tasks', {'is_important': 0}, where: 'id = ?', whereArgs: [taskId]);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await AppDatabase.updateTask(taskId, {'title': '只改了标题'});
+
+    final record = await syncRecord('tasks', taskId);
+    final data = syncData(record);
+    final fieldUpdatedAt = Map<String, dynamic>.from(
+      data['_fieldUpdatedAt'] as Map,
+    );
+    expect(data['isImportant'], false);
+    expect(
+      fieldUpdatedAt['isImportant'],
+      lessThan(fieldUpdatedAt['title'] as int),
+    );
+    expect(fieldUpdatedAt['isImportant'], lessThanOrEqualTo(createdAt));
+    expect(
+      fieldUpdatedAt['isImportant'],
+      lessThan(importantStarVersion),
+      reason: '未记账的 false 不能赢过另一台设备标上的 true',
+    );
+
+    await AppDatabase.deleteTask(taskId);
+  });
+
+  test('下载合并时未记账的 isImportant=false 不会拒绝远端更早的 true', () async {
+    final task = await AppDatabase.createTask(
+      listId: 'system-all-tasks',
+      title: '下载重要标记',
+    );
+    final taskId = task['id'] as String;
+    final createdAt = task['createdAt'] as int;
+
+    await removeImportantFieldVersion(taskId);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await AppDatabase.updateTask(taskId, {'title': '本机后来改过标题'});
+    final localRow = await rawRow('tasks', taskId);
+    final localUpdatedAt = localRow['updated_at'] as int;
+    expect(localUpdatedAt, greaterThan(createdAt));
+
+    // 远端在创建之后、本机改标题之前标上了重要。
+    final remoteImportantVersion = createdAt + 1;
+    expect(remoteImportantVersion, lessThan(localUpdatedAt));
+    final remoteRow = await AppDatabase.getTaskById(taskId);
+    await AppDatabase.applySyncChanges({
+      'tasks': [
+        {
+          'id': taskId,
+          'updatedAt': createdAt + 5,
+          'deleted': false,
+          'data': {
+            'id': taskId,
+            'listId': 'system-all-tasks',
+            'title': remoteRow!['title'],
+            'completed': false,
+            'isImportant': true,
+            'createdAt': createdAt,
+            '_fieldUpdatedAt': {'isImportant': remoteImportantVersion},
+          },
+        },
+      ],
+    });
+
+    final mergedRow = await rawRow('tasks', taskId);
+    expect(mergedRow['is_important'], 1);
+
+    await AppDatabase.deleteTask(taskId);
+  });
+
+  test('本地 is_important=1 但没有字段版本时上传版本等于本次 updated_at', () async {
+    final task = await AppDatabase.createTask(
+      listId: 'system-all-tasks',
+      title: '未记账的真重要',
+    );
+    final taskId = task['id'] as String;
+
+    await removeImportantFieldVersion(taskId);
+    final db = await AppDatabase.database;
+    await db.update('tasks', {'is_important': 1}, where: 'id = ?', whereArgs: [taskId]);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await AppDatabase.updateTask(taskId, {'title': '未记账真重要改标题'});
+
+    final record = await syncRecord('tasks', taskId);
+    final data = syncData(record);
+    final fieldUpdatedAt = Map<String, dynamic>.from(
+      data['_fieldUpdatedAt'] as Map,
+    );
+    expect(data['isImportant'], true);
+    expect(fieldUpdatedAt['isImportant'], data['updatedAt']);
+    expect(fieldUpdatedAt['isImportant'], fieldUpdatedAt['title']);
+
+    await AppDatabase.deleteTask(taskId);
+  });
 }
+

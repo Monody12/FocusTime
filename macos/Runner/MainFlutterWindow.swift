@@ -53,6 +53,25 @@ class MainFlutterWindow: NSWindow {
     }
 
     super.awakeFromNib()
+
+    // 注册桌面壳层通道（菜单栏番茄钟 + 关闭窗口行为），计时逻辑仍在 Dart
+    DesktopShellBridge.shared.attach(engine: flutterViewController.engine, window: self)
+  }
+
+  /// 用户点关闭按钮 / ⌘W 时先问 Dart：按设置决定隐藏窗口还是退出。
+  /// ⌘Q 不走这里，由 AppDelegate.applicationShouldTerminate 处理（始终退出）
+  override func performClose(_ sender: Any?) {
+    DesktopShellBridge.shared.requestClose(self)
+  }
+
+  /// 退出流程里系统会再调 close()。这时必须真正关掉窗口，
+  /// 否则会再次询问 Dart，退出停住。
+  override func close() {
+    if DesktopShellBridge.shared.shouldTerminateImmediately() {
+      super.close()
+      return
+    }
+    DesktopShellBridge.shared.requestClose(self)
   }
 
   /// 安装通知中心代理包装层（幂等）

@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:focus_my_time/app.dart';
 import 'package:focus_my_time/core/platform/application_retry.dart';
 import 'package:focus_my_time/core/services/timer_notification_service.dart';
+import 'package:focus_my_time/core/services/desktop_shell_service.dart';
+import 'package:focus_my_time/features/timer/providers/timer_provider.dart';
 import 'package:focus_my_time/core/utils/app_time.dart';
 import 'package:focus_my_time/data/database/app_database.dart';
 import 'package:focus_my_time/data/database/database_platform_initializer.dart';
@@ -47,7 +49,9 @@ void main() {
                   theme: AppTheme.lightThemeFor(themeScheme),
                   darkTheme: AppTheme.darkThemeFor(themeScheme),
                   themeMode: themeMode,
-                  home: const FocusMyTimeApp(),
+                  // 桌面壳层（macOS 菜单栏 / Windows 托盘）在这里监听计时状态并推给原生，
+                  // 避免在 TimerNotifier 里直接调平台通道把单测拖进原生。
+                  home: const _DesktopShellBinder(child: FocusMyTimeApp()),
                 );
               },
             ),
@@ -103,6 +107,43 @@ Future<void> _initializeServices() async {
   debugPrint('DeepSeekApiClient.init() starting');
   await DeepSeekApiClient.init();
   debugPrint('DeepSeekApiClient.init() finished');
+}
+
+/// 把计时状态推给桌面壳层（macOS 菜单栏 / Windows 托盘）的监听小组件。
+/// 只在 macOS / Windows 上生效，其它平台只是原样返回 child。
+class _DesktopShellBinder extends ConsumerStatefulWidget {
+  const _DesktopShellBinder({required this.child});
+
+  final Widget child;
+
+  @override
+  ConsumerState<_DesktopShellBinder> createState() =>
+      _DesktopShellBinderState();
+}
+
+class _DesktopShellBinderState extends ConsumerState<_DesktopShellBinder> {
+  @override
+  void initState() {
+    super.initState();
+    if (!DesktopShellService.isSupported) return;
+    // 等 ProviderScope 所在的元素树挂好后再取 container
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final container = ProviderScope.containerOf(context, listen: false);
+      DesktopShellService.initialize(
+        readTimerState: () => container.read(timerProvider),
+        readTimerNotifier: () => container.read(timerProvider.notifier),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<TimerState>(timerProvider, (previous, next) {
+      DesktopShellService.pushTimerState();
+    });
+    return widget.child;
+  }
 }
 
 class _BootstrapApp extends StatelessWidget {

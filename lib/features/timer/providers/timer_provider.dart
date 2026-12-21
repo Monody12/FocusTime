@@ -493,9 +493,12 @@ class TimerNotifier extends StateNotifier<TimerState> {
       spentSeconds += (s['durationSeconds'] as int? ?? 0);
     }
 
-    final remainingMinutes = expectedMinutes - (spentSeconds ~/ 60);
+    final remainingSeconds = calculateTaskRemainingSeconds(
+      expectedMinutes,
+      spentSeconds,
+    );
 
-    if (remainingMinutes <= 0) {
+    if (remainingSeconds <= 0) {
       // 已超时，弹出选择模式对话框
       // 如果记住选择且有偏好模式，直接使用
       if (state.rememberModeChoice &&
@@ -513,7 +516,7 @@ class TimerNotifier extends StateNotifier<TimerState> {
       _doStartFocus(
         taskTitle: taskTitle,
         taskId: taskId,
-        taskExpectedMinutes: remainingMinutes,
+        taskExpectedSeconds: remainingSeconds,
       );
     }
   }
@@ -546,7 +549,7 @@ class TimerNotifier extends StateNotifier<TimerState> {
     String? taskTitle,
     String? taskId,
     TimerMode? overrideMode,
-    int? taskExpectedMinutes,
+    int? taskExpectedSeconds,
   }) {
     final now = AppTime.now();
     int totalSeconds;
@@ -563,8 +566,8 @@ class TimerNotifier extends StateNotifier<TimerState> {
       totalSeconds = state.pomodoroConfig.focusDuration * 60;
     } else {
       // task 模式：有预期时间用预期时间，否则用单核配置
-      if (taskExpectedMinutes != null && taskExpectedMinutes > 0) {
-        totalSeconds = taskExpectedMinutes * 60;
+      if (taskExpectedSeconds != null && taskExpectedSeconds > 0) {
+        totalSeconds = taskExpectedSeconds;
       } else {
         final result = calculateSingleCoreTarget(
           state.singleCoreConfig.minDuration,
@@ -868,7 +871,25 @@ class TimerNotifier extends StateNotifier<TimerState> {
     );
   }
 
+  /// 退出应用前的收尾：和 resetFocus 相同的保存条件（专注阶段且已满 60 秒），
+  /// 但会等专注记录写库完成后才返回，避免进程在落库前结束。不改变计时状态。
+  Future<void> prepareForExit() async {
+    TimerNotificationService.stopAlarm();
+    if (state.sessionStartedAt > 0 &&
+        state.timerPhase == 'focus' &&
+        state.timerStatus != TimerStatus.completed) {
+      final elapsed = _currentElapsedSeconds();
+      if (elapsed >= 60) {
+        await _persistFocusSession(false);
+      }
+    }
+  }
+
   void _saveFocusSession(bool completed) {
+    unawaited(_persistFocusSession(completed));
+  }
+
+  Future<void> _persistFocusSession(bool completed) async {
     if (state.sessionStartedAt == 0) return;
     final elapsed = _currentElapsedSeconds();
     if (elapsed < 60) return;
@@ -882,8 +903,7 @@ class TimerNotifier extends StateNotifier<TimerState> {
     final sessionStartedAt = state.sessionStartedAt;
     final completedAt = DateTime.now().millisecondsSinceEpoch;
 
-    unawaited(() async {
-      try {
+    try {
         await AppDatabase.addFocusSession(
           taskId: taskId,
           taskTitle: taskTitle,
@@ -905,8 +925,7 @@ class TimerNotifier extends StateNotifier<TimerState> {
           error: error,
           stackTrace: stackTrace,
         );
-      }
-    }());
+    }
   }
 
   @override

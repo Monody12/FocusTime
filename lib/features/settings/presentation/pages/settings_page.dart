@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:focus_my_time/core/providers/theme_provider.dart';
 import 'package:focus_my_time/core/platform/platform_info.dart';
 import 'package:focus_my_time/core/providers/time_zone_provider.dart';
+import 'package:focus_my_time/core/services/desktop_shell_service.dart';
 import 'package:focus_my_time/core/theme/app_icons.dart';
 import 'package:focus_my_time/core/theme/app_theme.dart';
 import 'package:focus_my_time/core/utils/app_time.dart';
@@ -66,6 +67,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _autoArchiveEnabled = false;
   late TextEditingController _autoArchiveKeepController;
   String _startupTaskListView = TaskViewPreferences.startupViewMyDay;
+  WindowCloseBehavior _windowCloseBehavior = DesktopShellService.closeBehavior;
   bool _privacyConfigured = false;
   bool _privacyUnlocked = false;
   bool _privacyLockOnBackground = true;
@@ -201,6 +203,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           _showSnackBar('读取启动清单设置失败: $e', isError: true);
         }
       });
+    }
+  }
+
+  Future<void> _saveWindowCloseBehavior(String value) async {
+    final behavior = WindowCloseBehavior.fromValue(value);
+    try {
+      await DesktopShellService.setCloseBehavior(behavior);
+      if (!mounted) return;
+      setState(() => _windowCloseBehavior = behavior);
+    } catch (e) {
+      if (!mounted) return;
+      _showSnackBar('关闭窗口行为保存失败: $e', isError: true);
     }
   }
 
@@ -561,6 +575,33 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     onChanged: _saveStartupTaskListView,
                     isDark: isDark,
                   ),
+                  // 关闭窗口行为：仅 macOS / Windows 有原生窗口壳层
+                  if (PlatformInfo.isMacOS || PlatformInfo.isWindows) ...[
+                    const SizedBox(height: 12),
+                    _buildSelectSetting(
+                      label: '点击关闭窗口时',
+                      value: _windowCloseBehavior.value,
+                      options: const [
+                        {'value': 'quit', 'label': '直接退出'},
+                        {'value': 'hide', 'label': '缩到后台'},
+                        {'value': 'hideWhenTiming', 'label': '计时中不退出'},
+                      ],
+                      onChanged: _saveWindowCloseBehavior,
+                      isDark: isDark,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4, left: 2),
+                      child: Text(
+                        PlatformInfo.isMacOS
+                            ? '⌘Q 仍会退出。退出前保存已满 1 分钟的当前专注。'
+                            : 'Alt+F4 仍会退出。退出前保存已满 1 分钟的当前专注。',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: context.appColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   _buildSelectSetting(
                     label: '主题配色',

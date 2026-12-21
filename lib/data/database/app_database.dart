@@ -2373,10 +2373,19 @@ class AppDatabase {
           'tasks',
           r['id'] as String,
         );
-        mapped['_fieldUpdatedAt'] = {
-          for (final fieldName in _taskSyncFields.keys)
-            fieldName: fieldVersions[fieldName] ?? r['updated_at'],
-        };
+        final fieldUpdatedAt = <String, int>{};
+        for (final fieldName in _taskSyncFields.keys) {
+          int fieldVersion = fieldVersions[fieldName] ?? 0;
+          if (!fieldVersions.containsKey(fieldName)) {
+            if (fieldName == 'isImportant') {
+              fieldVersion = _fallbackIsImportantVersion(r);
+            } else {
+              fieldVersion = r['updated_at'] as int? ?? 0;
+            }
+          }
+          fieldUpdatedAt[fieldName] = fieldVersion;
+        }
+        mapped['_fieldUpdatedAt'] = fieldUpdatedAt;
         mapped.remove('calendarEventId');
       }
       result.add({
@@ -2437,6 +2446,19 @@ class AppDatabase {
           reportDebugError('applyMemoSync failed: $e\n$st');
           rethrow;
         }
+  }
+
+  /// isImportant 没有字段版本行时的回退版本。
+  /// 当前值是 false：版本取 created_at（没有则 0），不用 updated_at。
+  /// 因为从未标记过重要的任务只是改了标题，不应该用标题的时间去和
+  /// 另一台设备标上的 true 比较新旧。当前值是 true：仍用 updated_at，
+  /// 让尚未记账的「真重要」能正常传上去。
+  static int _fallbackIsImportantVersion(Map<String, dynamic> row) {
+    final isImportant = (row['is_important'] as int? ?? 0) == 1;
+    if (isImportant) {
+      return row['updated_at'] as int? ?? 0;
+    }
+    return row['created_at'] as int? ?? 0;
   }
 
   static Future<void> _applyTableChanges(
@@ -2569,7 +2591,14 @@ class AppDatabase {
 
       final localVersions = await _getFieldVersions(txn, 'tasks', id);
       for (final fieldName in _taskSyncFields.keys) {
-        final localFieldVersion = localVersions[fieldName] ?? localUpdatedAt;
+        int localFieldVersion;
+        if (localVersions.containsKey(fieldName)) {
+          localFieldVersion = localVersions[fieldName]!;
+        } else if (fieldName == 'isImportant') {
+          localFieldVersion = _fallbackIsImportantVersion(localRow);
+        } else {
+          localFieldVersion = localUpdatedAt;
+        }
         final remoteFieldVersion = remoteVersions[fieldName] ?? remoteUpdatedAt;
         if (localFieldVersion > remoteFieldVersion) {
           mergedData[fieldName] = _taskFieldValueFromRow(localRow, fieldName);
