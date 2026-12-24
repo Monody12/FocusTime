@@ -7,8 +7,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:focus_my_time/core/theme/app_theme.dart';
 import 'package:focus_my_time/core/utils/app_time.dart';
 import 'package:focus_my_time/data/database/app_database.dart';
+import 'package:focus_my_time/features/calendar/models/calendar_status_info.dart';
 import 'package:focus_my_time/features/calendar/services/android_calendar_plugin.dart';
 import 'package:focus_my_time/features/calendar/services/macos_calendar_plugin.dart';
+
+export 'package:focus_my_time/features/calendar/models/calendar_status_info.dart';
 
 /// 系统日历同步服务
 class CalendarService {
@@ -35,9 +38,13 @@ class CalendarService {
     await prefs.setBool(_prefKeyEnabled, enabled);
   }
 
-  /// 检查是否有日历权限（非移动平台直接返回 false）
+  /// 当前平台是否支持系统日历同步（Android / iOS / macOS）
+  static bool get isSupported =>
+      Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
+
+  /// 检查是否有日历权限（非支持平台直接返回 false）
   static Future<bool> hasPermissions() async {
-    if (Platform.isWindows || Platform.isLinux) return false;
+    if (!isSupported) return false;
     try {
       final permissions = await _hasPermissionsResult();
       return permissions.isSuccess && permissions.data == true;
@@ -45,6 +52,49 @@ class CalendarService {
       dev.log('[CalendarService] 权限检查异常: $e');
       return false;
     }
+  }
+
+  /// 主动请求日历访问权限（并重置缓存的日历 ID，便于授权后重新探测）
+  static Future<bool> requestPermissions() async {
+    if (!isSupported) return false;
+    try {
+      final existing = await _hasPermissionsResult();
+      if (existing.isSuccess && existing.data == true) {
+        return true;
+      }
+      final requested = await _requestPermissions();
+      _calendarId = null;
+      return requested.isSuccess && requested.data == true;
+    } catch (e) {
+      dev.log('[CalendarService] 请求权限异常: $e');
+      return false;
+    }
+  }
+
+  /// 查询当前平台的日历权限与目标日历信息（当前重点用于 macOS 状态展示）
+  static Future<CalendarStatusInfo?> getStatusInfo() async {
+    if (!isSupported) return null;
+    if (Platform.isMacOS) {
+      return _macOsCalendarPlugin.getCalendarStatus(_calendarName);
+    }
+    final granted = await hasPermissions();
+    return CalendarStatusInfo(
+      supported: true,
+      hasFullAccess: granted,
+      status: granted ? 'granted' : 'denied',
+      calendarName: _calendarName,
+      sourceTitle: Platform.isAndroid ? '本地日历' : null,
+      sourceType: Platform.isAndroid ? 'local' : null,
+      writable: granted,
+    );
+  }
+
+  /// 打开系统日历应用（当前实现 macOS）
+  static Future<bool> openSystemCalendar() async {
+    if (Platform.isMacOS) {
+      return _macOsCalendarPlugin.openCalendarApp();
+    }
+    return false;
   }
 
   static Future<Result<bool>> _hasPermissionsResult() {
@@ -108,7 +158,7 @@ class CalendarService {
 
   /// 初始化并获取/创建专用日历（带并发锁）
   static Future<bool> _ensureCalendar() async {
-    if (Platform.isWindows || Platform.isLinux) return false;
+    if (!isSupported) return false;
     if (_calendarId != null) return true;
     if (_initFuture != null) return _initFuture!;
 
@@ -120,9 +170,15 @@ class CalendarService {
 
   static Future<bool> _doEnsureCalendar() async {
     final permissions = await _hasPermissionsResult();
-    if (permissions.isSuccess && !permissions.data!) {
+    if (!permissions.isSuccess) {
+      dev.log(
+        '[CalendarService] 权限检查失败: ${permissions.errors.map((e) => e.errorMessage).join(', ')}',
+      );
+      return false;
+    }
+    if (permissions.data != true) {
       final request = await _requestPermissions();
-      if (!request.isSuccess || !request.data!) {
+      if (!request.isSuccess || request.data != true) {
         dev.log('[CalendarService] 权限请求失败');
         return false;
       }
@@ -287,12 +343,14 @@ class CalendarService {
     // Android 14+ 可能阻止删除，降级为将事件标记为已取消
     dev.log('[CalendarService] 删除事件失败，尝试标记为已取消: $eventId');
     try {
+      final location = AppTime.notificationLocation();
+      final now = tz.TZDateTime.now(location);
       final cancelEvent = Event(
         _calendarId,
         eventId: eventId,
         title: '（已取消）',
-        start: tz.TZDateTime.now(tz.local),
-        end: tz.TZDateTime.now(tz.local),
+        start: now,
+        end: now,
         status: EventStatus.Canceled,
         reminders: [],
       );
@@ -360,15 +418,25 @@ class CalendarService {
 
   static bool _refreshInProgress = false;
 
-  /// 全量刷新（已弃用，建议使用统一调度）
+  /// 全量刷新（已弃用，建议使用 ReminderService.refreshAll 统一调度）
   static Future<void> refreshAll(List<TaskItem> tasks) async {
-    if (_refreshInProgress) return;
+    if (_refreshInProgress || !isSupported) return;
     _refreshInProgress = true;
     try {
       if (!(await isEnabled())) return;
       for (final task in tasks) {
         try {
-          await syncTask(task);
+          if (task.completed) {
+            if (task.calendarEventId != null) {
+              await removeTask(task.calendarEventId!);
+              await AppDatabase.updateTaskCalendarEventId(task.id, null);
+            }
+            continue;
+          }
+          final eventId = await syncTask(task);
+          if (eventId != task.calendarEventId) {
+            await AppDatabase.updateTaskCalendarEventId(task.id, eventId);
+          }
         } catch (e) {
           dev.log('[CalendarService] 刷新任务日历失败: ${task.title}, $e');
         }

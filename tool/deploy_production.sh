@@ -10,9 +10,10 @@ server_root="${FOCUS_SERVER_ROOT:-/root/focus-timer-sync}"
 flutter_bin="${FLUTTER_BIN:-/opt/flutter/bin/flutter}"
 verify_only=false
 skip_tests=false
+skip_mirror=false
 
 usage() {
-  echo "Usage: tool/deploy_production.sh [--verify-only] [--skip-tests]"
+  echo "Usage: tool/deploy_production.sh [--verify-only] [--skip-tests] [--skip-mirror]"
 }
 
 fail() {
@@ -27,6 +28,9 @@ while (($# > 0)); do
       ;;
     --skip-tests)
       skip_tests=true
+      ;;
+    --skip-mirror)
+      skip_mirror=true
       ;;
     -h|--help)
       usage
@@ -125,6 +129,86 @@ verify_online() {
   [[ "$wasm_content_type" == application/wasm* ]] || fail "Unexpected Wasm content type: $wasm_content_type"
 
   echo "Production verified: Web $app_version+$build_number, PM2 $pm2_version, API healthy."
+}
+
+mirror_release_assets() {
+  local downloads_dir="$site_root/downloads"
+  local staging_dir asset_name expected_hash actual_hash
+
+  install -d -o www -g www -m 755 "$downloads_dir"
+  staging_dir="$(mktemp -d)"
+
+  echo "Mirroring release assets for $release_tag from $gh_repo..."
+  if ! gh release download "$release_tag" --repo "$gh_repo" --dir "$staging_dir" --clobber \
+    --pattern "latest.json"; then
+    rm -rf "$staging_dir"
+    fail "Failed to download latest.json for mirroring from $release_tag"
+  fi
+
+  if [[ ! -s "$staging_dir/latest.json" ]]; then
+    rm -rf "$staging_dir"
+    fail "Downloaded latest.json is missing or empty"
+  fi
+
+  mapfile -t asset_names < <(jq -r '
+    [.assets.macos.name?, .assets.windows.name?, .assets.android.name?]
+    | map(select(. != null and . != "")) | unique[]
+  ' "$staging_dir/latest.json")
+
+  # macOS DMG 单独放在 dmgUrl 中，若存在一并镜像供首次安装使用
+  dmg_name="$(jq -r '.assets.macos.dmgUrl? // empty | split("/") | last' "$staging_dir/latest.json")"
+  if [[ -n "$dmg_name" ]]; then
+    asset_names+=("$dmg_name")
+  fi
+
+  for asset_name in "${asset_names[@]}"; do
+    [[ -n "$asset_name" ]] || continue
+    if ! gh release download "$release_tag" --repo "$gh_repo" --dir "$staging_dir" --clobber \
+      --pattern "$asset_name"; then
+      rm -rf "$staging_dir"
+      fail "Failed to download $asset_name for mirroring from $release_tag"
+    fi
+    expected_hash="$(jq -r --arg name "$asset_name" '
+      (.assets.macos, .assets.windows, .assets.android)
+      | select(. != null and .name == $name)
+      | .sha256 // empty
+    ' "$staging_dir/latest.json" | head -n 1)"
+    if [[ -n "$expected_hash" ]]; then
+      actual_hash="$(sha256sum "$staging_dir/$asset_name" | awk '{print $1}')"
+      if [[ "$actual_hash" != "$expected_hash" ]]; then
+        rm -rf "$staging_dir"
+        fail "SHA256 mismatch for mirrored $asset_name"
+      fi
+    fi
+    install -o www -g www -m 644 "$staging_dir/$asset_name" "$downloads_dir/$asset_name"
+  done
+
+  # appcast.xml 依赖 SPARKLE_ED_PRIVATE_KEY，未配置时跳过不阻塞部署
+  if gh release download "$release_tag" --repo "$gh_repo" --dir "$staging_dir" --clobber \
+    --pattern "appcast.xml" >/dev/null 2>&1 && [[ -s "$staging_dir/appcast.xml" ]]; then
+    sed "s#https://github.com/$gh_repo/releases/download/$release_tag/#$production_url/downloads/#g" \
+      "$staging_dir/appcast.xml" > "$staging_dir/appcast.mirror.xml"
+    install -o www -g www -m 644 "$staging_dir/appcast.mirror.xml" "$downloads_dir/appcast.xml"
+  fi
+
+  install -o www -g www -m 644 "$staging_dir/latest.json" "$downloads_dir/latest.json"
+  rm -rf "$staging_dir"
+
+  # 仅保留最新 2 个版本的安装包，避免长期堆积占满 VPS 磁盘
+  for glob_pattern in \
+    'FocusMyTime-macOS-x64-v*.zip' \
+    'FocusMyTime-macOS-x64-v*.dmg' \
+    'FocusMyTime-Windows-Setup-v*.exe' \
+    'FocusMyTime-Android-v*.apk'; do
+    mapfile -t matched_files < <(ls -1t "$downloads_dir"/$glob_pattern 2>/dev/null || true)
+    if (( ${#matched_files[@]} > 2 )); then
+      for old_file in "${matched_files[@]:2}"; do
+        rm -f "$old_file"
+      done
+    fi
+  done
+
+  echo "Release mirror updated at $downloads_dir"
 }
 
 if $verify_only; then
@@ -240,6 +324,10 @@ cmp -s build/web/index.html "$release_dir/index.html" || fail "Deployed index.ht
 cmp -s build/web/main.dart.js "$release_dir/main.dart.js" || fail "Deployed main.dart.js differs from build"
 ln -s "releases/$timestamp" "$next_link"
 mv -Tf "$next_link" "$site_root/current"
+
+if ! $skip_mirror; then
+  mirror_release_assets
+fi
 
 verify_online
 echo "Deployment complete. Web: $release_dir"

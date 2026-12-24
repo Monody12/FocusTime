@@ -43,6 +43,19 @@ class TimerNotificationService {
   static final FlutterLocalNotificationsPlugin _localNotifier =
       FlutterLocalNotificationsPlugin();
 
+  /// 共享的 Windows 通知客户端实例（避免多个插件实例竞争回调）
+  static WindowsNotification? get windowsNotifier => _winNotifier;
+
+  /// 转义 XML 特殊字符，防止任务标题含 `<`、`>`、`&` 等字符导致 Windows Toast 丢弃
+  static String escapeXml(String input) {
+    return input
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&apos;');
+  }
+
   /// 共享的本地通知插件实例
   static FlutterLocalNotificationsPlugin get localNotifier => _localNotifier;
 
@@ -630,13 +643,15 @@ class TimerNotificationService {
         ''';
       }
 
+      final String safeTitle = escapeXml(title);
+      final String safeBody = escapeXml(body);
       final String toastXml =
           '''
         <toast scenario="$scenario">
           <visual>
             <binding template="ToastGeneric">
-              <text>$title</text>
-              <text>$body</text>
+              <text>$safeTitle</text>
+              <text>$safeBody</text>
             </binding>
           </visual>
           <actions>

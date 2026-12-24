@@ -752,6 +752,7 @@ class TaskNotifier extends StateNotifier<TaskState> {
       if (task.calendarEventId != null) {
         try {
           await CalendarService.removeTask(task.calendarEventId!);
+          await AppDatabase.updateTaskCalendarEventId(task.id, null);
         } catch (e) {
           // Android 14+ 可能拒绝删除日历事件，降级方案已在 CalendarService 内部处理。
         }
@@ -798,6 +799,9 @@ class TaskNotifier extends StateNotifier<TaskState> {
       if (previousTask.calendarEventId != null) {
         try {
           await CalendarService.removeTask(previousTask.calendarEventId!);
+          if (currentTask != null) {
+            await AppDatabase.updateTaskCalendarEventId(currentTask.id, null);
+          }
         } catch (e, stackTrace) {
           dev.log(
             '[TaskNotifier] 清理已移除任务的日历事件失败',
@@ -1012,6 +1016,10 @@ class TaskNotifier extends StateNotifier<TaskState> {
           await AppDatabase.updateTask(id, {'recurrenceConfig': null});
           await AppDatabase.toggleTaskComplete(id);
           await loadTasks(showLoading: false);
+          final finishedTask = state.tasks.where((t) => t.id == id).firstOrNull;
+          if (finishedTask != null) {
+            await _scheduleTaskIntegration(finishedTask);
+          }
           _triggerSync();
           return;
         }
@@ -1038,6 +1046,10 @@ class TaskNotifier extends StateNotifier<TaskState> {
           await AppDatabase.updateTask(id, {'recurrenceConfig': null});
           await AppDatabase.toggleTaskComplete(id);
           await loadTasks(showLoading: false);
+          final finishedTask = state.tasks.where((t) => t.id == id).firstOrNull;
+          if (finishedTask != null) {
+            await _scheduleTaskIntegration(finishedTask);
+          }
           _triggerSync();
           return;
         }

@@ -36,5 +36,13 @@
 	<string>需要完整日历权限来同步和管理任务提醒事件</string>
 	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
 	<string>需要写入日历权限来同步任务提醒事件</string>
+	<key>SUFeedURL</key>
+	<string>https://github.com/Monody12/FocusTime/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string></string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
 </dict>
 </plist>

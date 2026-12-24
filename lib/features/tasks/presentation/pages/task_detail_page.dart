@@ -758,18 +758,89 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
           TextButton(
             onPressed: () async {
               Navigator.pop(dialogContext);
-              await ReminderService.requestNotificationPermission();
+              try {
+                final granted =
+                    await ReminderService.requestNotificationPermission();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      granted ? '通知权限已开启' : '未获得通知权限，请在系统设置中允许 FocusMyTime 通知',
+                    ),
+                  ),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(SnackBar(content: Text('请求通知权限失败: $e')));
+              }
             },
             child: const Text('请求通知权限'),
           ),
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(dialogContext);
-              await CalendarService.setEnabled(true);
-              await CalendarService.triggerTestSync();
-            },
-            child: const Text('请求日历权限'),
-          ),
+          if (CalendarService.isSupported)
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(dialogContext);
+                try {
+                  final granted = await CalendarService.requestPermissions();
+                  if (!granted) {
+                    final status = await CalendarService.getStatusInfo();
+                    if (!mounted) return;
+                    final message = status?.isWriteOnly == true
+                        ? '当前仅为“仅添加日程”权限，请在系统设置中将 FocusMyTime 日历权限改为“完整访问”'
+                        : '未获得日历完整访问权限，请在系统设置中允许';
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(message)));
+                    return;
+                  }
+                  await CalendarService.setEnabled(true);
+                  final ok = await CalendarService.triggerTestSync();
+                  final allDbTasks = await AppDatabase.getAllTasks();
+                  final allTasks = allDbTasks
+                      .map(
+                        (m) => TaskItem(
+                          id: m['id'] as String,
+                          listId: m['listId'] as String,
+                          title: m['title'] as String,
+                          notes: m['notes'] as String?,
+                          completed: m['completed'] == true,
+                          completedAt: m['completedAt'] as int?,
+                          dueDate: m['dueDate'] as String?,
+                          dueTime: m['dueTime'] as String?,
+                          sortOrder: m['sortOrder'] as int,
+                          isMyDay: m['isMyDay'] == true,
+                          myDayAddedAt: m['myDayAddedAt'] as int?,
+                          recurrenceConfig:
+                              m['recurrenceConfig'] as Map<String, dynamic>?,
+                          expectedMinutes: m['expectedMinutes'] as int?,
+                          isImportant: m['isImportant'] == true,
+                          reminderAt: m['reminderAt'] as int?,
+                          calendarEventId: m['calendarEventId'] as String?,
+                          createdAt: m['createdAt'] as int,
+                          updatedAt: m['updatedAt'] as int,
+                        ),
+                      )
+                      .toList();
+                  await ReminderService.refreshAll(allTasks);
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        ok ? '已开启日历同步并写入测试事件' : '日历权限已授权，但测试事件写入失败，请到设置页检查日历状态',
+                      ),
+                    ),
+                  );
+                } catch (e) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text('开启日历同步失败: $e')));
+                }
+              },
+              child: const Text('请求日历权限'),
+            ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
             child: const Text('取消'),

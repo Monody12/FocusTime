@@ -147,16 +147,56 @@ jobs:
 
       - name: Build macOS Intel x64 application
         if: matrix.platform == 'macos'
-        run: flutter build macos --release
+        env:
+          SPARKLE_ED_PUBLIC_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY }}
+        run: |
+          if [ -n "$SPARKLE_ED_PUBLIC_KEY" ]; then
+            /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $SPARKLE_ED_PUBLIC_KEY" macos/Runner/Info.plist
+            echo "Injected SUPublicEDKey into macos/Runner/Info.plist"
+          else
+            echo "::warning::SPARKLE_ED_PUBLIC_KEY is not set; macOS Sparkle auto-update will stay disabled in this build."
+          fi
+          flutter build macos --release
 
-      - name: Package macOS Intel x64 DMG
+      - name: Sign and package macOS Intel x64 ZIP & DMG
         if: matrix.platform == 'macos'
         shell: bash
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_CERT_IDENTITY: ${{ secrets.MACOS_CERT_IDENTITY }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
-          chmod +x tool/package_macos_dmg.sh
-          tool/package_macos_dmg.sh \
-            "build/macos/Build/Products/Release/FocusMyTime.app" \
-            "FocusMyTime-macOS-x64-$RELEASE_VERSION.dmg"
+          app_path="build/macos/Build/Products/Release/FocusMyTime.app"
+          zip_path="FocusMyTime-macOS-x64-$RELEASE_VERSION.zip"
+          dmg_path="FocusMyTime-macOS-x64-$RELEASE_VERSION.dmg"
+
+          chmod +x tool/sign_macos_app.sh tool/package_macos_dmg.sh
+          tool/sign_macos_app.sh "$app_path" "macos/Runner/Release.entitlements"
+
+          rm -f "$zip_path"
+          ditto -c -k --sequesterRsrc --keepParent "$app_path" "$zip_path"
+          ls -lh "$zip_path"
+
+          tool/package_macos_dmg.sh "$app_path" "$dmg_path"
+
+          if [ -n "$SPARKLE_ED_PRIVATE_KEY" ]; then
+            sign_bin="macos/Pods/Sparkle/bin/sign_update"
+            if [ ! -x "$sign_bin" ]; then
+              echo "Sparkle sign_update binary not found at $sign_bin" >&2
+              exit 1
+            fi
+            sig_output="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_bin" --ed-key-file - "$zip_path")"
+            echo "$sig_output"
+            ed_sig="$(printf '%s' "$sig_output" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')"
+            if [ -z "$ed_sig" ]; then
+              echo "Failed to extract sparkle:edSignature from sign_update output." >&2
+              exit 1
+            fi
+            printf '%s' "$ed_sig" > "FocusMyTime-sparkle-sig.txt"
+          else
+            echo "::warning::SPARKLE_ED_PRIVATE_KEY is not set; appcast.xml will be skipped."
+          fi
 
       - name: Build Android APK
         if: matrix.platform == 'android'
@@ -238,6 +278,30 @@ jobs:
             exit 1
           fi
           cat release_notes.md
+
+      - name: Generate update manifests (latest.json & appcast.xml)
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version_line="$(sed -n 's/^version: *//p' pubspec.yaml)"
+          app_version="${version_line%%+*}"
+          build_number="${version_line##*+}"
+          sig_file="release-assets/FocusMyTime-sparkle-sig.txt"
+          sig_arg=""
+          if [ -f "$sig_file" ]; then
+            sig_arg="$sig_file"
+          fi
+          python3 tool/generate_update_manifests.py \
+            --tag "$RELEASE_VERSION" \
+            --version "$app_version" \
+            --build-number "$build_number" \
+            --repo "${{ github.repository }}" \
+            --assets-dir release-assets \
+            --release-notes release_notes.md \
+            --sparkle-sig-file "$sig_arg" \
+            --out-dir release-assets
+          rm -f "$sig_file"
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2

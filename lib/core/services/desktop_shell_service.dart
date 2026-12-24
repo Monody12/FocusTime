@@ -174,6 +174,19 @@ class DesktopShellService {
     await readTimerNotifier().prepareForExit();
   }
 
+  /// 自动更新安装前主动保存并退出桌面端进程（释放可执行文件与 DLL 占用）。
+  static Future<void> exitAppForUpdate() async {
+    if (!isSupported) return;
+    await saveBeforeExit();
+    try {
+      await _channel.invokeMethod<void>('exitApp');
+    } on MissingPluginException {
+      // 测试环境或尚未注册原生通道时忽略
+    } catch (e) {
+      reportDebugError('DesktopShellService exitAppForUpdate failed: $e');
+    }
+  }
+
   static Future<Object?> _handleNativeCall(MethodCall call) async {
     final readTimerNotifier = _readTimerNotifier;
     if (readTimerNotifier == null) return null;

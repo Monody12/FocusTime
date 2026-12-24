@@ -1,5 +1,8 @@
 import Cocoa
 import FlutterMacOS
+#if canImport(Sparkle)
+import Sparkle
+#endif
 
 @main
 class AppDelegate: FlutterAppDelegate {
@@ -460,3 +463,139 @@ final class DesktopShellBridge: NSObject, NSPopoverDelegate {
     return false
   }
 }
+
+// MARK: - Sparkle 2 自动更新桥接
+
+/// macOS 应用内自动更新桥接（Sparkle 2 + EdDSA 验签）。
+/// 通道 `com.focusmytime.updater`。
+/// 自动定时检查交给 Dart 层（每日静默一次），这里仅在用户点击「立即更新」时
+/// 探测可用 feed（GitHub Releases 优先，失败回退 focus.dluserver.cn）并拉起原生更新器。
+final class SparkleUpdaterBridge: NSObject {
+  static let shared = SparkleUpdaterBridge()
+  static let channelName = "com.focusmytime.updater"
+
+  private var channel: FlutterMethodChannel?
+  private var activeFeedURL: URL?
+
+  #if canImport(Sparkle)
+  private var updaterController: SPUStandardUpdaterController?
+  #endif
+
+  func attach(engine: FlutterEngine) {
+    let channel = FlutterMethodChannel(
+      name: SparkleUpdaterBridge.channelName,
+      binaryMessenger: engine.binaryMessenger
+    )
+    channel.setMethodCallHandler { [weak self] (call, result) in
+      guard let self = self else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self.handleMethodCall(call, result: result)
+    }
+    self.channel = channel
+  }
+
+  private func handleMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "startSparkleUpdate":
+      guard let args = call.arguments as? [String: Any],
+            let rawUrls = args["feedUrls"] as? [String],
+            !rawUrls.isEmpty else {
+        result(FlutterError(code: "INVALID_ARGS", message: "feedUrls is required", details: nil))
+        return
+      }
+      startUpdate(feedUrlStrings: rawUrls, result: result)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func startUpdate(feedUrlStrings: [String], result: @escaping FlutterResult) {
+    #if canImport(Sparkle)
+    let publicKey = (Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if publicKey.isEmpty {
+      result("UNAVAILABLE")
+      return
+    }
+
+    let candidates = feedUrlStrings.compactMap { URL(string: $0) }
+    if candidates.isEmpty {
+      result("INVALID_FEED_URL")
+      return
+    }
+
+    resolveReachableFeed(candidates: candidates, index: 0) { [weak self] selectedUrl in
+      DispatchQueue.main.async {
+        guard let self = self else { return }
+        guard let feedUrl = selectedUrl else {
+          result("FEED_UNREACHABLE")
+          return
+        }
+        self.activeFeedURL = feedUrl
+        let controller: SPUStandardUpdaterController
+        if let existing = self.updaterController {
+          controller = existing
+        } else {
+          controller = SPUStandardUpdaterController(
+            startingUpdater: true,
+            updaterDelegate: self,
+            userDriverDelegate: nil
+          )
+          self.updaterController = controller
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        controller.checkForUpdates(nil)
+        result("STARTED")
+      }
+    }
+    #else
+    result("UNAVAILABLE")
+    #endif
+  }
+
+  private func resolveReachableFeed(
+    candidates: [URL],
+    index: Int,
+    completion: @escaping (URL?) -> Void
+  ) {
+    if index >= candidates.count {
+      completion(nil)
+      return
+    }
+    let url = candidates[index]
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+    request.httpMethod = "HEAD"
+    let task = URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
+      if error == nil, let http = response as? HTTPURLResponse, (200...399).contains(http.statusCode) {
+        completion(url)
+        return
+      }
+      // 某些源不接受 HEAD，回退一次轻量 GET 探测
+      var getRequest = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+      getRequest.httpMethod = "GET"
+      let getTask = URLSession.shared.dataTask(with: getRequest) { [weak self] data, getResp, getErr in
+        if getErr == nil,
+           let http = getResp as? HTTPURLResponse,
+           (200...299).contains(http.statusCode),
+           let data = data,
+           !data.isEmpty {
+          completion(url)
+          return
+        }
+        self?.resolveReachableFeed(candidates: candidates, index: index + 1, completion: completion)
+      }
+      getTask.resume()
+    }
+    task.resume()
+  }
+}
+
+#if canImport(Sparkle)
+extension SparkleUpdaterBridge: SPUUpdaterDelegate {
+  func feedURLString(for updater: SPUUpdater) -> String? {
+    return activeFeedURL?.absoluteString
+  }
+}
+#endif

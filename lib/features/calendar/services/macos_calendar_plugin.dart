@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:device_calendar/device_calendar.dart';
+import 'package:focus_my_time/features/calendar/models/calendar_status_info.dart';
 
 /// macOS 日历操作插件封装
 ///
@@ -47,11 +48,12 @@ class MacOsCalendarPlugin {
       );
       final List<Calendar> calendars = calendarsList.map((c) {
         final map = Map<String, dynamic>.from(c);
+        final sourceTitle = (map['sourceTitle'] as String?)?.trim() ?? '';
         return Calendar(
           id: map['id'] as String,
           name: map['name'] as String,
           isReadOnly: map['isReadOnly'] as bool? ?? false,
-          accountName: 'FocusMyTime',
+          accountName: sourceTitle.isEmpty ? 'FocusMyTime' : sourceTitle,
         );
       }).toList();
       result.data = calendars;
@@ -94,12 +96,52 @@ class MacOsCalendarPlugin {
             'description': event.description,
             'start': event.start?.millisecondsSinceEpoch,
             'end': event.end?.millisecondsSinceEpoch,
+            'status': event.status == null || event.status == EventStatus.None
+                ? null
+                : event.status!.name,
+            'reminders':
+                event.reminders?.map((reminder) => reminder.minutes).toList() ??
+                <int>[],
           });
       result.data = eventId;
     } catch (e) {
       result.errors.add(ResultError(0, e.toString()));
     }
     return result;
+  }
+
+  /// 查询 macOS 日历权限与目标日历源状态
+  Future<CalendarStatusInfo?> getCalendarStatus(String calendarName) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('getCalendarStatus', {
+        'calendarName': calendarName,
+      });
+      if (raw is! Map) return null;
+      final map = Map<String, dynamic>.from(raw);
+      return CalendarStatusInfo(
+        supported: map['supported'] == true,
+        hasFullAccess: map['hasFullAccess'] == true,
+        isWriteOnly: map['isWriteOnly'] == true,
+        status: map['status'] as String? ?? 'unknown',
+        calendarId: map['calendarId'] as String?,
+        calendarName: map['calendarName'] as String?,
+        sourceTitle: map['sourceTitle'] as String?,
+        sourceType: map['sourceType'] as String?,
+        writable: map['writable'] == true,
+      );
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// 打开 macOS 系统「日历」应用
+  Future<bool> openCalendarApp() async {
+    try {
+      final opened = await _channel.invokeMethod<bool>('openCalendarApp');
+      return opened == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// 删除指定日历事件，事件不存在时视为成功

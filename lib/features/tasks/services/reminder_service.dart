@@ -13,6 +13,7 @@ import 'package:windows_notification/notification_message.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:focus_my_time/core/platform/platform_info.dart';
 import 'package:focus_my_time/core/services/timer_notification_service.dart';
+import 'package:focus_my_time/core/utils/app_time.dart';
 import 'package:focus_my_time/features/tasks/providers/task_provider.dart';
 import 'package:focus_my_time/features/calendar/services/calendar_service.dart';
 import 'package:focus_my_time/data/database/app_database.dart';
@@ -27,22 +28,24 @@ class ReminderService {
   // 与 TimerNotificationService 共享同一个插件实例和初始化配置
   static FlutterLocalNotificationsPlugin get _localPlugin =>
       TimerNotificationService.localNotifier;
-  static WindowsNotification? _winNotifier;
+  static WindowsNotification? get _winNotifier =>
+      TimerNotificationService.windowsNotifier;
   static bool _initialized = false;
 
   // 用于追踪 Windows 端的内存定时器，以便在任务删除或提醒更改时取消它们
   static final Map<String, dynamic> _windowsTimers = {};
+  // 记录本次会话已弹过的 Windows 错过提醒（taskId:reminderAt），避免反复 refreshAll 重复弹窗
+  static final Set<String> _shownMissedWindowsReminders = <String>{};
   static final Map<String, Timer> _macOsAlarmTimers = {};
   static final Map<String, Timer> _webTimers = {};
   static bool _refreshInProgress = false; // 防止并发 refreshAll
   static bool _refreshPending = false; // 有等待中的 refreshAll 请求
 
-  static Function(String)? _onAction;
   static final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
-  /// 设置通知动作监听器
+  /// 设置通知动作监听器（统一转发至 TimerNotificationService，避免多实例回调互相覆盖）
   static void setActionListener(Function(String) listener) {
-    _onAction = listener;
+    TimerNotificationService.setActionListener(listener);
   }
 
   /// 初始化服务，设置时区和通知通道
@@ -91,29 +94,12 @@ class ReminderService {
       }
     }
 
-    // 2. 初始化本地通知 (Android & macOS)
-    // 复用 TimerNotificationService 的初始化（含通知渠道与 macOS 分类按钮），
-    // 同一个插件实例重复 initialize 会覆盖通知点击回调，因此不再单独初始化。
-    if (PlatformInfo.isAndroid || PlatformInfo.isMacOS) {
+    // 2. 初始化本地通知与 Windows 通知客户端
+    // 统一复用 TimerNotificationService 的单实例初始化，避免重复注册回调互相覆盖
+    if (PlatformInfo.isAndroid ||
+        PlatformInfo.isMacOS ||
+        PlatformInfo.isWindows) {
       await TimerNotificationService.initialize();
-    }
-
-    // 3. 初始化 Windows 通知客户端
-    // 注意：与 TimerNotificationService 共享同一个 applicationId，
-    // 两个实例的回调都指向 _handleNotificationAction，实际运行中无冲突
-    if (PlatformInfo.isWindows) {
-      _winNotifier = WindowsNotification(
-        applicationId:
-            r'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe',
-      );
-
-      _winNotifier!.initNotificationCallBack((details) {
-        final String? arguments = details.argrument;
-        dev.log('[ReminderService] Windows 提醒通知被激活, 动作: $arguments');
-        if (arguments != null && _onAction != null) {
-          _onAction!(arguments);
-        }
-      });
     }
 
     _initialized = true;
@@ -384,14 +370,16 @@ class ReminderService {
       return null;
     }
 
-    // 检查日历权限和启用状态（try-catch 保护：桌面平台可能抛 MissingPluginException）
+    // 检查日历权限和启用状态（仅在支持的平台上查询）
     bool hasCalendarPermission = false;
     bool calendarEnabled = false;
-    try {
-      hasCalendarPermission = await CalendarService.hasPermissions();
-      calendarEnabled = await CalendarService.isEnabled();
-    } catch (e) {
-      dev.log('[ReminderService] 日历权限检查失败（预期桌面平台）: $e');
+    if (CalendarService.isSupported) {
+      try {
+        hasCalendarPermission = await CalendarService.hasPermissions();
+        calendarEnabled = await CalendarService.isEnabled();
+      } catch (e) {
+        dev.log('[ReminderService] 日历权限检查失败: $e');
+      }
     }
 
     // 检查通知权限
@@ -482,8 +470,12 @@ class ReminderService {
 
     // try-catch 保护：桌面平台调用日历/通知插件可能抛 MissingPluginException
     try {
-      final bool hasCalendarPermission = await CalendarService.hasPermissions();
-      final bool calendarEnabled = await CalendarService.isEnabled();
+      final bool hasCalendarPermission = CalendarService.isSupported
+          ? await CalendarService.hasPermissions()
+          : false;
+      final bool calendarEnabled = CalendarService.isSupported
+          ? await CalendarService.isEnabled()
+          : false;
       final bool hasNotificationPermission = await _hasNotificationPermission();
       return (hasCalendarPermission && calendarEnabled) ||
           hasNotificationPermission;
@@ -616,7 +608,7 @@ class ReminderService {
       notificationId,
       '任务提醒',
       task.title,
-      tz.TZDateTime.from(scheduledTime, tz.local),
+      tz.TZDateTime.from(scheduledTime, AppTime.notificationLocation()),
       NotificationDetails(android: androidDetails, macOS: darwinDetails),
       androidScheduleMode: scheduleMode,
       uiLocalNotificationDateInterpretation:
@@ -669,6 +661,12 @@ class ReminderService {
     // 确保修改提醒时间后旧定时器的回调不会误触发
     final timer = Timer(duration, () async {
       if (_winNotifier != null) {
+        final _AlarmSettings settings = await _loadAlarmSettings();
+        final String audioElement = settings.soundEnabled
+            ? ''
+            : '<audio silent="true" />';
+        final String safeTitle = TimerNotificationService.escapeXml(task.title);
+        final String safeTaskId = TimerNotificationService.escapeXml(task.id);
         final message = NotificationMessage.fromCustomTemplate(
           task.id,
           group: 'reminders',
@@ -680,13 +678,14 @@ class ReminderService {
             <visual>
               <binding template="ToastGeneric">
                 <text>任务提醒</text>
-                <text>${task.title}</text>
+                <text>$safeTitle</text>
               </binding>
             </visual>
             <actions>
-              <action content="开始专注" arguments="action:start_focus_task:${task.id}" />
-              <action content="稍后提醒我" arguments="action:snooze_reminder:${task.id}" />
+              <action content="开始专注" arguments="action:start_focus_task:$safeTaskId" />
+              <action content="稍后提醒我" arguments="action:snooze_reminder:$safeTaskId" />
             </actions>
+            $audioElement
           </toast>
         ''';
 
@@ -822,24 +821,28 @@ class ReminderService {
         } else if (PlatformInfo.isWindows &&
             task.reminderAt! >= missedThreshold &&
             _winNotifier != null) {
-          // Windows 端：检测刚错过的提醒（APP 关闭期间的提醒）
-          // 使用 task.id 作为 tag 防止重复弹窗
-          final message = NotificationMessage.fromCustomTemplate(
-            'missed_${task.id}',
-            group: 'reminders',
-          );
-          final String toastXml =
-              '''
+          // Windows 端：检测刚错过的提醒（APP 关闭期间的提醒），
+          // 按 taskId + reminderAt 去重，防止 30 分钟内每次 refreshAll 重复弹窗。
+          final missedKey = '${task.id}:${task.reminderAt}';
+          if (_shownMissedWindowsReminders.add(missedKey)) {
+            final safeTitle = TimerNotificationService.escapeXml(task.title);
+            final message = NotificationMessage.fromCustomTemplate(
+              'missed_${task.id}',
+              group: 'reminders',
+            );
+            final String toastXml =
+                '''
           <toast>
             <visual>
               <binding template="ToastGeneric">
                 <text>错过了提醒</text>
-                <text>${task.title}</text>
+                <text>$safeTitle</text>
               </binding>
             </visual>
           </toast>
         ''';
-          _winNotifier!.showNotificationCustomTemplate(message, toastXml);
+            _winNotifier!.showNotificationCustomTemplate(message, toastXml);
+          }
         }
       } catch (e, stackTrace) {
         dev.log(

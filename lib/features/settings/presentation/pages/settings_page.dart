@@ -63,6 +63,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   String _dbPath = '';
   Map<String, String> _permissionStatus = {};
   bool _calendarSyncEnabled = false;
+  CalendarStatusInfo? _calendarStatusInfo;
   bool _obscurePassword = true;
   bool _autoArchiveEnabled = false;
   late TextEditingController _autoArchiveKeepController;
@@ -169,7 +170,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   Future<void> _loadCalendarStatus() async {
     final enabled = await CalendarService.isEnabled();
-    if (mounted) setState(() => _calendarSyncEnabled = enabled);
+    final info = CalendarService.isSupported
+        ? await CalendarService.getStatusInfo()
+        : null;
+    if (mounted) {
+      setState(() {
+        _calendarSyncEnabled = enabled;
+        _calendarStatusInfo = info;
+      });
+    }
   }
 
   Future<void> _loadTaskbarSettings() async {
@@ -782,7 +791,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
 
-                  if (!PlatformInfo.isWeb) ...[
+                  if (CalendarService.isSupported) ...[
                     const SizedBox(height: 24),
 
                     // Calendar Sync Debug Section
@@ -1226,7 +1235,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       isDark: isDark,
                     ),
                   ]),
-                  if (!PlatformInfo.isWeb) ...[
+                  if (CalendarService.isSupported) ...[
                     const SizedBox(height: 8),
                     _buildButtonRow([
                       _SettingButton(
@@ -1306,16 +1315,31 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         isAccent: true,
                         isDark: isDark,
                       ),
-                      if (!PlatformInfo.isWeb) ...[
+                      if (CalendarService.isSupported) ...[
                         const SizedBox(width: 8),
                         _SettingButton(
                           label: '测试日历同步',
                           onPressed: () async {
                             try {
+                              final granted =
+                                  await CalendarService.requestPermissions();
+                              if (!granted) {
+                                await _loadCalendarStatus();
+                                await _loadPermissions();
+                                final message =
+                                    _calendarStatusInfo?.isWriteOnly == true
+                                    ? '当前仅为“仅添加日程”权限，请在系统设置改为“完整访问”'
+                                    : '未获得日历完整访问权限，请检查系统设置';
+                                _showSnackBar(message, isError: true);
+                                return;
+                              }
                               final success =
                                   await CalendarService.triggerTestSync();
+                              await _loadCalendarStatus();
+                              await _loadPermissions();
                               _showSnackBar(
                                 success ? '测试事件已添加至日历' : '日历同步测试失败，请检查权限',
+                                isError: !success,
                               );
                             } catch (e) {
                               _showSnackBar('测试日历同步异常: $e', isError: true);
@@ -1329,7 +1353,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ]),
                   ],
 
-                  if (!PlatformInfo.isWeb) ...[
+                  if (CalendarService.isSupported) ...[
                     const SizedBox(height: 24),
 
                     // Advanced Section
@@ -1339,26 +1363,116 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       label: '同步任务到系统日历',
                       value: _calendarSyncEnabled,
                       onChanged: (value) async {
-                        await CalendarService.setEnabled(value);
-                        setState(() => _calendarSyncEnabled = value);
-                        // 立即按“日历优先、通知兜底”的统一规则刷新所有任务。
-                        // 启用日历且权限正常时会创建/更新日历并取消系统通知；
-                        // 关闭日历时会回到系统通知并清理本机日历事件。
-                        final allTasks = await _loadAllTaskItems();
-                        await ReminderService.refreshAll(allTasks);
+                        try {
+                          if (value) {
+                            final granted =
+                                await CalendarService.requestPermissions();
+                            await _loadCalendarStatus();
+                            await _loadPermissions();
+                            if (!granted) {
+                              final message =
+                                  _calendarStatusInfo?.isWriteOnly == true
+                                  ? '当前仅为“仅添加日程”权限，请在系统设置将 FocusMyTime 日历改为“完整访问”后再开启'
+                                  : '未获得日历完整访问权限，未能开启日历同步';
+                              _showSnackBar(message, isError: true);
+                              if (mounted) {
+                                setState(() => _calendarSyncEnabled = false);
+                              }
+                              return;
+                            }
+                          }
+                          await CalendarService.setEnabled(value);
+                          if (mounted) {
+                            setState(() => _calendarSyncEnabled = value);
+                          }
+                          // 立即按“日历优先、通知兜底”的统一规则刷新所有任务。
+                          // 启用日历且权限正常时会创建/更新日历并取消系统通知；
+                          // 关闭日历时会回到系统通知并清理本机日历事件。
+                          final allTasks = await _loadAllTaskItems();
+                          await ReminderService.refreshAll(allTasks);
+                          await _loadCalendarStatus();
+                          await _loadPermissions();
+                          _showSnackBar(
+                            value ? '已开启系统日历同步并刷新提醒' : '已关闭系统日历同步，提醒改回系统通知',
+                          );
+                        } catch (e) {
+                          _showSnackBar('切换日历同步失败: $e', isError: true);
+                        }
                       },
                       isDark: isDark,
                     ),
                     Padding(
                       padding: const EdgeInsets.only(top: 4, left: 2),
                       child: Text(
-                        '启用后，有提醒时间的任务将自动同步到系统日历中，提供更可靠的提醒。',
+                        PlatformInfo.isMacOS
+                            ? '启用后，有提醒时间的任务将写入本机日历「FocusMyTime 提醒」（优先本地源「我的 Mac 上」）。'
+                            : '启用后，有提醒时间的任务将自动同步到系统日历中，提供更可靠的提醒。',
                         style: TextStyle(
                           fontSize: 11,
                           color: context.appColors.textSecondary,
                         ),
                       ),
                     ),
+                    if (PlatformInfo.isMacOS &&
+                        _calendarStatusInfo != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: context.appColors.surface,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: context.appColors.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _calendarStatusInfo!.hasFullAccess
+                                  ? '日历权限：完整访问'
+                                  : (_calendarStatusInfo!.isWriteOnly
+                                        ? '日历权限：仅写入（请到系统设置改为完整访问）'
+                                        : '日历权限：未授权（${_calendarStatusInfo!.status}）'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: _calendarStatusInfo!.hasFullAccess
+                                    ? context.appColors.success
+                                    : Colors.orange,
+                              ),
+                            ),
+                            if (_calendarStatusInfo!.hasFullAccess) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                '目标日历：${_calendarStatusInfo!.calendarName ?? 'FocusMyTime 提醒'}'
+                                ' · 来源：${_calendarStatusInfo!.sourceLabel}'
+                                '${_calendarStatusInfo!.writable ? '（可写）' : '（首次同步时创建）'}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: context.appColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 8),
+                            _SettingButton(
+                              label: '打开系统日历',
+                              onPressed: () async {
+                                try {
+                                  final opened =
+                                      await CalendarService.openSystemCalendar();
+                                  if (!opened) {
+                                    _showSnackBar('未能打开系统日历应用', isError: true);
+                                  }
+                                } catch (e) {
+                                  _showSnackBar('打开系统日历失败: $e', isError: true);
+                                }
+                              },
+                              isPrimary: false,
+                              isDark: isDark,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
 
                   const SizedBox(height: 24),
@@ -1700,7 +1814,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 await ref.read(timeZoneProvider.notifier).setMode(value);
                 final allTasks = await _loadAllTaskItems();
                 await ReminderService.refreshAll(allTasks);
-                await CalendarService.refreshAll(allTasks);
                 _showSnackBar('时区已切换为 ${AppTime.label(value)}');
               } catch (e) {
                 _showSnackBar('时区切换失败: $e', isError: true);
@@ -2393,7 +2506,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       await ref.read(taskProvider.notifier).loadTasks();
       final allTasks = await _loadAllTaskItems();
       await ReminderService.refreshAll(allTasks);
-      await CalendarService.refreshAll(allTasks);
       await _loadPermissions();
       await _loadCalendarStatus();
 

@@ -3,6 +3,7 @@ package com.example.focus_my_time
 import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -10,16 +11,20 @@ import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Reminders
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val TAG = "FocusMyTimeCalendar"
         private const val CALENDAR_CHANNEL = "com.focusmytime.android_calendar"
+        private const val UPDATER_CHANNEL = "com.focusmytime.updater"
         private const val LOCAL_ACCOUNT_NAME = "FocusMyTime"
     }
 
@@ -49,6 +54,66 @@ class MainActivity : FlutterActivity() {
                 "deleteEvent" -> deleteEvent(call.arguments, result)
                 else -> result.notImplemented()
             }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            UPDATER_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "installApk" -> installApk(call.arguments, result)
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun installApk(arguments: Any?, result: MethodChannel.Result) {
+        val args = arguments as? Map<*, *>
+        val apkPath = args?.get("path") as? String
+        if (apkPath.isNullOrBlank()) {
+            result.error("INVALID_ARGUMENT", "APK path is required", null)
+            return
+        }
+
+        val apkFile = File(apkPath)
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            result.error("APK_NOT_FOUND", "APK file does not exist", null)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(settingsIntent)
+                result.success("PERMISSION_REQUIRED")
+            } catch (error: Exception) {
+                result.error("PERMISSION_SETTINGS_FAILED", error.message, null)
+            }
+            return
+        }
+
+        try {
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            result.success("STARTED")
+        } catch (error: Exception) {
+            result.error("INSTALL_FAILED", error.message, null)
         }
     }
 
