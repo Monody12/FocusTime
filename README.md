@@ -74,7 +74,12 @@
 | 音频 | audioplayers |
 | 同步服务 | LWW 增量同步协议 |
 
-### 🚀 最近更新 (v1.13.0)
+### 🚀 最近更新 (v1.14.0)
+- **三端应用内自动更新与双源镜像**：macOS 接入 Sparkle 2（EdDSA 验签 + 固定自签 `.p12` 保持 TCC 身份稳定，无需每次拖 DMG）；Windows 支持应用内流式下载、SHA-256 校验、主动退出托盘进程并静默覆盖重启（Inno Setup `AppMutex` + `/AUTOUPDATE`）；Android 支持应用内下载 APK、SHA-256 校验与 `FileProvider` 调起系统安装器。优先 GitHub Releases，失败自动回退 `https://focus.dluserver.cn/downloads/` 镜像。
+- **macOS 日历同步修复与状态可见**：macOS 14+ 严格区分 `.fullAccess` 与 `.writeOnly`，授权后重建 `EKEventStore` 避免缓存过期，透传 `reminders`/`status` 避免取消或完成事件仍挂闹钟；设置页开启开关主动请求权限、显示目标日历来源并提供「打开系统日历」入口。
+- **Windows 通知与跨平台修复**：隐藏 Windows/Linux 无效日历 UI；修复 Windows Toast XML 未转义导致丢通知、错过提醒 30 分钟内重复弹窗、双 `WindowsNotification` 实例竞争与忽略静音开关；移除重复 `CalendarService.refreshAll` 调用，补齐重复任务结束分支及归档/删除时的 `calendar_event_id` 清理。
+
+### 🚀 历史更新 (v1.13.0)
 - **macOS 菜单栏番茄钟**：空闲时只显示图标；计时中显示倒计时和顺时针减少的圆环。点开可看到当前专注，并可以暂停、继续、结束或打开主窗口。
 - **关闭窗口**：macOS 与 Windows 可在设置里选择直接退出、缩到后台，或仅在计时中不退出（默认）。⌘Q 与 Alt+F4 始终退出。这个选项只保存在本机。
 - **任务倒计时**：预计时间改长后再次开始，按「新预计分钟 × 60 − 已专注秒数」计算，不足 1 分钟的零头不再被丢掉。少于 60 秒的专注仍不入库。
@@ -504,4 +509,4 @@ pm2 start ecosystem.config.js
 
 ## 版本
 
-当前版本：v1.13.0 (菜单栏倒计时、关闭窗口选项、任务剩余秒数与重要标记)
+当前版本：v1.14.0 (三端自动更新、双源镜像与 macOS/Windows 日历通知修复)

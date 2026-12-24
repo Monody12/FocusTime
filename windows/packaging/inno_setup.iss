@@ -1,7 +1,7 @@
 [Setup]
 AppId={{E6F7C8A9-9B8D-4C7E-B3A2-1F4D5E6C7B8A}
 AppName=FocusMyTime
-AppVersion=1.13.0
+AppVersion=1.14.0
 AppPublisher=Monody12
 AppPublisherURL=https://github.com/Monody12/FocusTime
 DefaultDirName={autopf}\FocusMyTime
@@ -19,6 +19,10 @@ SolidCompression=yes
 WizardStyle=modern
 ; Requires no admin privileges to install (installs to user AppData\Local\Programs if autopf is used by non-admin)
 PrivilegesRequired=lowest
+AppMutex=FocusMyTimeSingleInstanceMutex
+CloseApplications=yes
+CloseApplicationsFilter=focus_my_time.exe,*.dll
+RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -35,3 +39,20 @@ Name: "{autodesktop}\FocusMyTime"; Filename: "{app}\focus_my_time.exe"; Tasks: d
 
 [Run]
 Filename: "{app}\focus_my_time.exe"; Description: "{cm:LaunchProgram,FocusMyTime}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\focus_my_time.exe"; Flags: nowait runasoriginaluser; Check: IsAutoUpdate
+
+[Code]
+function IsAutoUpdate(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), '/AUTOUPDATE') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;

@@ -1685,3 +1685,37 @@ MCP 需要账号级已同步数据、鉴权和稳定的 JSON-RPC 传输。浏览
 *最后更新日期：2026-12-21*
 
 ---
+
+## 56. 三端自动更新、双源镜像与 macOS/Windows 日历通知修复（v1.14.0）
+
+### 56.1 问题现象
+
+1. macOS 端更新需手动下载 DMG、拖入 `/Applications`、关闭占用进程，且每次更新因 `ad-hoc` 签名变化需要重新在「隐私与安全性」放行并输入管理员密码，同时可能影响 TCC 权限稳定性。
+2. macOS 授权日历后存在多个隐蔽缺陷（`.writeOnly` 被误判为完整权限、授权后 `EKEventStore` 未重建缓存、设置页开关不主动请求权限、丢弃 `reminders`/`status` 永远挂闹钟）。
+3. Windows 并未实现系统日历写入，但 UI 仍暴露所有日历入口；同时 Windows Toast 未做 XML 转义、错过提醒 30 分钟内重复弹窗、存在双 `WindowsNotification` 实例竞争、定时提醒未读取静音开关，且覆盖更新时 `WM_CLOSE` 默认缩到托盘导致无法释放文件锁。
+
+### 56.2 根因
+
+1. `UpdateService` 仅调用 GitHub API 后跳转浏览器；CI 产出 `ad-hoc` 包（含异常 `get-task-allow`），没有 EdDSA 验签与稳定代码签名身份。
+2. `MainFlutterWindow.swift` 将 macOS 14+ `.writeOnly` 与 `.fullAccess` 等同，`eventStore` 在授权前初始化且未重置；`settings_page.dart` 用 `!PlatformInfo.isWeb` 代替平台能力判断，且在 `ReminderService.refreshAll` 后重复调用 `CalendarService.refreshAll`。
+3. Windows Toast 模板直接拼接标题/正文；`inno_setup.iss` 未配置 `AppMutex` 与静默更新后自启逻辑。
+
+### 56.3 解决方案
+
+1. **三端自动更新**：
+   - 新增 `latest.json` 与 Sparkle `appcast.xml`（`tool/generate_update_manifests.py`），GitHub Releases 主源 + `focus.dluserver.cn/downloads/` 兜底镜像（`tool/deploy_production.sh` 校验 SHA-256 并保留最新 2 版）。
+   - macOS 接入 Sparkle 2（CocoaPods + `SparkleUpdaterBridge`）与 CI 固定自签名证书由内而外重签（`tool/sign_macos_app.sh`），剥离 `get-task-allow`。
+   - Windows 使用 `FocusMyTimeSingleInstanceMutex` + Inno Setup `/VERYSILENT /CLOSEAPPLICATIONS /AUTOUPDATE`，更新前由 `DesktopShellService.exitAppForUpdate()` 主动退出托盘。
+   - Android 通过 `FileProvider` + `REQUEST_INSTALL_PACKAGES` 在应用内校验 SHA-256 后调起系统安装器。
+2. **日历与通知修复**：
+   - macOS 排除 `.writeOnly`、授权后重建 `EKEventStore`、透传 `reminders`/`status`、新增状态卡片与「打开系统日历」按钮；设置页与任务详情页统一主动请求权限与反馈。
+   - 新增 `CalendarService.isSupported` 隐藏 Windows/Linux 无效日历 UI；Windows 共享单实例 `WindowsNotification`、补齐 XML 转义、错过提醒按 `taskId:reminderAt` 去重并遵循 `soundEnabled`。
+   - 清理重复 `CalendarService.refreshAll` 调用，补齐重复任务结束分支与删除/归档时的 `calendar_event_id` 清理。
+
+### 56.4 教训
+
+- 零成本分发场景下，应用内更新（Sparkle 2 + EdDSA）解决“下载/替换/占用/浏览器 quarantine”，固定自签 `.p12` 缓解跨版本 TCC 重置；完全消除首次装机 Gatekeeper 弹窗仍需 Apple Developer ID + 公证。
+- 涉及 `WM_CLOSE` 最小化到托盘的桌面应用，安装器必须配合 `AppMutex` 与应用主动退出通道，否则覆盖升级会被旧进程阻塞。
+- 跨平台 Toast XML 模板中所有动态文本与参数必须经过转义，防止特殊字符静默丢弃整条通知。
+
+*最后更新日期：2026-12-24*
