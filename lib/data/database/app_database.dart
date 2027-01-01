@@ -1594,66 +1594,6 @@ class AppDatabase {
     };
   }
 
-  static Future<Map<String, dynamic>> duplicateTaskForRecurrence(
-    Map<String, dynamic> oldTask,
-    String? newDueDate,
-    int? newReminderAt,
-  ) async {
-    final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final id = 'task-${_uuid.v4()}';
-
-    // The oldTask is already mapped (camelCase keys), but we need snake_case for DB insertion.
-    final dbInsertMap = {
-      'id': id,
-      'list_id': oldTask['listId'],
-      'title': oldTask['title'],
-      'notes': oldTask['notes'],
-      'completed': 0,
-      'completed_at': null,
-      'due_date': newDueDate,
-      'due_time': oldTask['dueTime'],
-      'sort_order': oldTask['sortOrder'],
-      'is_my_day': oldTask['isMyDay'] == true ? 1 : 0,
-      'my_day_added_at': oldTask['myDayAddedAt'],
-      'recurrence_config': oldTask['recurrenceConfig'] != null
-          ? _encodeJson(oldTask['recurrenceConfig'])
-          : null,
-      'expected_minutes': oldTask['expectedMinutes'],
-      'is_important': oldTask['isImportant'] == true ? 1 : 0,
-      'reminder_at': newReminderAt,
-      'calendar_event_id': null, // Need a new calendar event for the new task
-      'created_at': now,
-      'updated_at': now,
-    };
-
-    await db.insert('tasks', dbInsertMap);
-    await _setFieldVersions(db, 'tasks', id, _taskSyncFields.keys, now);
-
-    return {
-      'id': id,
-      'listId': oldTask['listId'],
-      'title': oldTask['title'],
-      'notes': oldTask['notes'],
-      'completed': false,
-      'completedAt': null,
-      'dueDate': newDueDate,
-      'dueTime': oldTask['dueTime'],
-      'sortOrder': oldTask['sortOrder'],
-      'isMyDay': oldTask['isMyDay'] == true,
-      'myDayAddedAt': oldTask['myDayAddedAt'],
-      'recurrenceConfig': oldTask['recurrenceConfig'],
-      'expectedMinutes': oldTask['expectedMinutes'],
-      'isImportant': oldTask['isImportant'] == true,
-      'reminderAt': newReminderAt,
-      'calendarEventId': null,
-      'createdAt': now,
-      'updatedAt': now,
-      'archived': false,
-      'archivedAt': null,
-    };
-  }
-
   /// 原子完成一个重复任务并创建下一次实例。
   ///
   /// 只有当原任务仍处于“未完成且仍带重复配置”状态时才会生成下一次任务，
@@ -1709,8 +1649,9 @@ class AppDatabase {
         'due_date': newDueDate,
         'due_time': oldRow['due_time'],
         'sort_order': oldRow['sort_order'],
-        'is_my_day': oldRow['is_my_day'],
-        'my_day_added_at': oldRow['my_day_added_at'],
+        // 下一期任务至少落在明天，清除「我的一天」标记避免未来任务混入今日视图
+        'is_my_day': 0,
+        'my_day_added_at': null,
         'recurrence_config': nextRecurrenceConfig != null
             ? _encodeJson(nextRecurrenceConfig)
             : oldRow['recurrence_config'],

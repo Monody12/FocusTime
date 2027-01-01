@@ -4,6 +4,7 @@ import 'package:focus_my_time/core/platform/platform_info.dart';
 import 'package:focus_my_time/core/theme/app_icons.dart';
 import 'package:focus_my_time/core/theme/app_theme.dart';
 import 'package:focus_my_time/core/utils/app_time.dart';
+import 'package:focus_my_time/core/utils/recurrence_utils.dart';
 import 'package:focus_my_time/features/tasks/providers/task_provider.dart';
 
 class TaskItemWidget extends ConsumerStatefulWidget {
@@ -161,6 +162,19 @@ class _TaskItemWidgetState extends ConsumerState<TaskItemWidget> {
                   ],
                 ),
               ),
+            // 重复图标
+            if (widget.task.recurrenceConfig != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Tooltip(
+                  message: _recurrenceTooltip(widget.task.recurrenceConfig!),
+                  child: AppIcon(
+                    AppIcons.repeat,
+                    size: AppIconSizes.status,
+                    color: context.appColors.textSecondary,
+                  ),
+                ),
+              ),
             // 提醒图标
             if (widget.task.reminderAt != null)
               Padding(
@@ -283,6 +297,14 @@ class _TaskItemWidgetState extends ConsumerState<TaskItemWidget> {
     );
 
     return draggable;
+  }
+
+  String _recurrenceTooltip(Map<String, dynamic> rawConfig) {
+    try {
+      return getRecurrenceSummary(RecurrenceConfig.fromJson(rawConfig));
+    } catch (_) {
+      return '重复任务';
+    }
   }
 
   bool _isOverdue(String? dueDate) {

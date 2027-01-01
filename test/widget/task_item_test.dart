@@ -162,6 +162,33 @@ void main() {
       expect(openTaskTapCount, 0);
     });
   });
+
+  group('重复图标', () {
+    final task = TaskItem(
+      id: 'repeat-task',
+      listId: 'list-1',
+      title: '每日复盘',
+      completed: false,
+      sortOrder: 0,
+      isMyDay: false,
+      createdAt: 1,
+      updatedAt: 1,
+    );
+
+    testWidgets('未设置重复时不显示重复图标', (tester) async {
+      await pumpStarTask(tester, task);
+      expect(find.byIcon(Icons.repeat), findsNothing);
+    });
+
+    testWidgets('已设置重复时显示重复图标及规则提示', (tester) async {
+      await pumpStarTask(
+        tester,
+        task.copyWith(recurrenceConfig: {'frequency': 'daily', 'interval': 1}),
+      );
+      expect(find.byIcon(Icons.repeat), findsOneWidget);
+      expect(find.byTooltip('每天'), findsOneWidget);
+    });
+  });
 }
 
 Future<void> pumpStarTask(WidgetTester tester, TaskItem task) {

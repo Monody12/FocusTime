@@ -223,6 +223,7 @@ void main() {
         notes: 'Some notes',
         completed: false,
         dueDate: '2024-01-15',
+        recurrenceConfig: {'frequency': 'daily', 'interval': 1},
         reminderAt: 12345,
         sortOrder: 0,
         isMyDay: false,
@@ -233,11 +234,27 @@ void main() {
       final cleared = task.copyWith(
         clearNotes: true,
         clearDueDate: true,
+        clearRecurrenceConfig: true,
         clearReminder: true,
       );
       expect(cleared.notes, isNull);
       expect(cleared.dueDate, isNull);
+      expect(cleared.recurrenceConfig, isNull);
       expect(cleared.reminderAt, isNull);
+    });
+
+    test('shouldRescheduleTaskReminders ignores recurrence-only updates', () {
+      expect(
+        shouldRescheduleTaskReminders({
+          'recurrenceConfig': {'frequency': 'daily', 'interval': 1},
+          'dueDate': '2027-01-01',
+        }),
+        isFalse,
+      );
+      expect(shouldRescheduleTaskReminders({'expectedMinutes': 30}), isFalse);
+      expect(shouldRescheduleTaskReminders({'reminderAt': 12345}), isTrue);
+      expect(shouldRescheduleTaskReminders({'title': 'New title'}), isTrue);
+      expect(shouldRescheduleTaskReminders({'completed': true}), isTrue);
     });
   });
 

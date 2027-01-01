@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,7 +41,9 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
   String? _dueDate;
   String? _dueTime;
   bool _showRecurrencePicker = false;
+  bool _isSavingRecurrence = false;
   Map<String, dynamic>? _recurrenceConfig;
+  final GlobalKey _recurrencePickerKey = GlobalKey();
   List<Map<String, dynamic>> _focusSessions = [];
   TaskItem? _cachedTask;
   late final TaskNotifier _taskNotifier;
@@ -268,6 +271,18 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
     // Reload sessions when they update
     ref.listen(sessionUpdateProvider, (_, __) {
       _loadTaskData();
+    });
+    // 后台同步更新了当前任务的重复规则时，及时刷新本地展示状态
+    ref.listen<TaskState>(taskProvider, (_, next) {
+      if (_isSavingRecurrence) return;
+      final updated = next.tasks
+          .where((t) => t.id == widget.taskId)
+          .firstOrNull;
+      if (updated == null) return;
+      if (jsonEncode(updated.recurrenceConfig) !=
+          jsonEncode(_recurrenceConfig)) {
+        setState(() => _recurrenceConfig = updated.recurrenceConfig);
+      }
     });
 
     final currentList = taskState.lists
@@ -549,9 +564,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                         icon: AppIcons.reset,
                         label: '设置重复',
                         isActive: false,
-                        onTap: () {
-                          setState(() => _showRecurrencePicker = true);
-                        },
+                        onTap: _openRecurrencePicker,
                         isDark: isDark,
                       )
                     else
@@ -951,15 +964,31 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
           ),
         ),
         TextButton(
-          onPressed: () => setState(() => _showRecurrencePicker = true),
+          onPressed: _openRecurrencePicker,
           child: const Text('修改'),
         ),
       ],
     );
   }
 
+  void _openRecurrencePicker() {
+    setState(() => _showRecurrencePicker = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final pickerContext = _recurrencePickerKey.currentContext;
+      if (pickerContext != null && pickerContext.mounted) {
+        Scrollable.ensureVisible(
+          pickerContext,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+          alignment: 0.2,
+        );
+      }
+    });
+  }
+
   Widget _buildRecurrencePicker(String taskId, bool isDark) {
     return Container(
+      key: _recurrencePickerKey,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: context.appColors.surface,
@@ -973,6 +1002,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
           const SizedBox(height: 16),
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: [
               _buildRecurrenceChip('永不', () => _clearRecurrence(taskId)),
               _buildRecurrenceChip(
@@ -1020,19 +1050,13 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               TextButton(
                 onPressed: () => setState(() => _showRecurrencePicker = false),
                 child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: () async {
-                  await _clearRecurrence(taskId);
-                },
-                child: const Text('清除'),
               ),
             ],
           ),
@@ -1046,27 +1070,105 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
   }
 
   Future<void> _setRecurrence(String taskId, RecurrenceConfig config) async {
-    await ref.read(taskProvider.notifier).updateTask(taskId, {
-      'recurrenceConfig': config.toJson(),
-    });
+    final nextConfig = config.toJson();
+    final previousRecurrence = _recurrenceConfig;
+    final previousDueDate = _dueDate;
+    final previousDueDateText = _dueDateController.text;
+    final previousPickerVisible = _showRecurrencePicker;
+
+    final updates = <String, dynamic>{'recurrenceConfig': nextConfig};
+    final shouldFillDueDate = _dueDate == null || _dueDate!.trim().isEmpty;
+    final todayStr = AppTime.formatDate(AppTime.now());
+    if (shouldFillDueDate) {
+      updates['dueDate'] = todayStr;
+    }
+
+    // 先乐观更新界面，避免外部异步或平台差异导致点击后长时间停留在旧状态
+    _isSavingRecurrence = true;
     setState(() {
-      _recurrenceConfig = config.toJson();
+      _recurrenceConfig = nextConfig;
       _showRecurrencePicker = false;
+      if (shouldFillDueDate) {
+        _dueDate = todayStr;
+        _dueDateController.text = todayStr;
+      }
+      if (_cachedTask?.id == taskId) {
+        _cachedTask = _cachedTask!.copyWith(
+          recurrenceConfig: nextConfig,
+          dueDate: shouldFillDueDate ? todayStr : _cachedTask!.dueDate,
+        );
+      }
     });
+
+    try {
+      await ref.read(taskProvider.notifier).updateTask(taskId, updates);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _recurrenceConfig = previousRecurrence;
+        _dueDate = previousDueDate;
+        _dueDateController.text = previousDueDateText;
+        _showRecurrencePicker = previousPickerVisible;
+        if (_cachedTask?.id == taskId) {
+          _cachedTask = _cachedTask!.copyWith(
+            recurrenceConfig: previousRecurrence,
+            clearRecurrenceConfig: previousRecurrence == null,
+            dueDate: previousDueDate,
+            clearDueDate: previousDueDate == null,
+          );
+        }
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('设置重复失败，请重试')));
+    } finally {
+      _isSavingRecurrence = false;
+    }
   }
 
   Future<void> _clearRecurrence(String taskId) async {
-    await ref.read(taskProvider.notifier).updateTask(taskId, {
-      'recurrenceConfig': null,
-    });
+    final previousRecurrence = _recurrenceConfig;
+    final previousPickerVisible = _showRecurrencePicker;
+
+    _isSavingRecurrence = true;
     setState(() {
       _showRecurrencePicker = false;
       _recurrenceConfig = null;
+      if (_cachedTask?.id == taskId) {
+        _cachedTask = _cachedTask!.copyWith(clearRecurrenceConfig: true);
+      }
     });
+
+    try {
+      await ref.read(taskProvider.notifier).updateTask(taskId, {
+        'recurrenceConfig': null,
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _recurrenceConfig = previousRecurrence;
+        _showRecurrencePicker = previousPickerVisible;
+        if (_cachedTask?.id == taskId) {
+          _cachedTask = _cachedTask!.copyWith(
+            recurrenceConfig: previousRecurrence,
+            clearRecurrenceConfig: previousRecurrence == null,
+          );
+        }
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('清除重复失败，请重试')));
+    } finally {
+      _isSavingRecurrence = false;
+    }
   }
 
   DateTime _anchorDateForRecurrence() {
-    if (_dueDate != null) return DateTime.parse(_dueDate!);
+    final raw = _dueDate?.trim();
+    if (raw != null && raw.isNotEmpty) {
+      final parsed = DateTime.tryParse(raw);
+      if (parsed != null) return parsed;
+    }
     return AppTime.now();
   }
 
@@ -1079,7 +1181,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
           )
         : RecurrenceConfig.fromJson(_recurrenceConfig!);
     var frequency = existing.frequency;
-    var interval = existing.interval.clamp(1, 99);
+    var intervalText = existing.interval.clamp(1, 99).toString();
     var daysOfWeek = [
       ...(existing.daysOfWeek ?? [anchor.weekday]),
     ];
@@ -1088,8 +1190,10 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
       ...(existing.daysOfMonth ?? [anchor.day]),
     ];
     var weekOrdinal = existing.weekOrdinal ?? _weekOrdinalFor(anchor);
-    var weekDayGroup = existing.weekDayGroup ?? 'single';
-    var weekDay = existing.weekDay ?? anchor.weekday;
+    if (!const [1, 2, 3, 4, -1].contains(weekOrdinal)) {
+      weekOrdinal = _weekOrdinalFor(anchor);
+    }
+    var weekDay = (existing.weekDay ?? anchor.weekday).clamp(1, 7);
     var overflowPolicy = existing.overflowPolicy;
     var endMode = existing.endsAt != null
         ? 'date'
@@ -1097,20 +1201,29 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
         ? 'count'
         : 'never';
     var endsAt = existing.endsAt;
-    var endsAfterOccurrences = existing.endsAfterOccurrences ?? 10;
+    var occurrencesText = (existing.endsAfterOccurrences ?? 10)
+        .clamp(1, 99)
+        .toString();
+    String? validationError;
 
     final result = await showDialog<RecurrenceConfig>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
+          final availableWidth = MediaQuery.sizeOf(dialogContext).width - 48;
+          final dialogWidth = availableWidth.clamp(260.0, 560.0);
           return AlertDialog(
             backgroundColor: context.appColors.surface,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 24,
+            ),
             title: Text(
               '自定义重复',
               style: TextStyle(color: context.appColors.text),
             ),
             content: SizedBox(
-              width: 560,
+              width: dialogWidth,
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1119,12 +1232,15 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                     _dialogLabel('重复频率'),
                     Wrap(
                       spacing: 8,
+                      runSpacing: 6,
                       children: RecurrenceFrequency.values.map((item) {
                         return ChoiceChip(
                           label: Text(_frequencyLabel(item)),
                           selected: frequency == item,
-                          onSelected: (_) =>
-                              setDialogState(() => frequency = item),
+                          onSelected: (_) => setDialogState(() {
+                            frequency = item;
+                            validationError = null;
+                          }),
                         );
                       }).toList(),
                     ),
@@ -1135,17 +1251,17 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                         SizedBox(
                           width: 90,
                           child: TextFormField(
-                            initialValue: interval.toString(),
+                            initialValue: intervalText,
                             keyboardType: TextInputType.number,
                             inputFormatters: [
                               FilteringTextInputFormatter.digitsOnly,
                             ],
                             decoration: const InputDecoration(isDense: true),
                             onChanged: (value) {
-                              interval = (int.tryParse(value) ?? 1).clamp(
-                                1,
-                                99,
-                              );
+                              intervalText = value.trim();
+                              if (validationError != null) {
+                                setDialogState(() => validationError = null);
+                              }
                             },
                           ),
                         ),
@@ -1158,6 +1274,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                       _dialogLabel('每周重复日'),
                       Wrap(
                         spacing: 6,
+                        runSpacing: 6,
                         children: List.generate(7, (index) {
                           final weekday = index + 1;
                           return FilterChip(
@@ -1187,8 +1304,10 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                           ButtonSegment(value: 'weekday', label: Text('按星期')),
                         ],
                         selected: {monthlyMode},
-                        onSelectionChanged: (value) =>
-                            setDialogState(() => monthlyMode = value.first),
+                        onSelectionChanged: (value) => setDialogState(() {
+                          monthlyMode = value.first;
+                          validationError = null;
+                        }),
                       ),
                       const SizedBox(height: 12),
                       if (monthlyMode == 'date') ...[
@@ -1221,6 +1340,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                             Expanded(
                               child: DropdownButtonFormField<int>(
                                 initialValue: weekOrdinal,
+                                isExpanded: true,
                                 decoration: const InputDecoration(
                                   labelText: '第几周',
                                 ),
@@ -1253,59 +1373,31 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                initialValue: weekDayGroup,
+                              child: DropdownButtonFormField<int>(
+                                initialValue: weekDay,
+                                isExpanded: true,
                                 decoration: const InputDecoration(
                                   labelText: '星期',
                                 ),
-                                items: const [
-                                  DropdownMenuItem(
-                                    value: 'single',
-                                    child: Text('指定星期'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'weekdays',
-                                    child: Text('周一至周五'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'weekend',
-                                    child: Text('周末'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'all',
-                                    child: Text('整周'),
-                                  ),
-                                ],
+                                items: List.generate(7, (index) {
+                                  final weekday = index + 1;
+                                  return DropdownMenuItem(
+                                    value: weekday,
+                                    child: Text(_weekdayLabel(weekday)),
+                                  );
+                                }),
                                 onChanged: (value) => setDialogState(
-                                  () => weekDayGroup = value ?? weekDayGroup,
+                                  () => weekDay = value ?? weekDay,
                                 ),
                               ),
                             ),
                           ],
                         ),
-                        if (weekDayGroup == 'single') ...[
-                          const SizedBox(height: 8),
-                          DropdownButtonFormField<int>(
-                            initialValue: weekDay,
-                            decoration: const InputDecoration(
-                              labelText: '指定星期',
-                            ),
-                            items: List.generate(7, (index) {
-                              final weekday = index + 1;
-                              return DropdownMenuItem(
-                                value: weekday,
-                                child: Text(_weekdayLabel(weekday)),
-                              );
-                            }),
-                            onChanged: (value) => setDialogState(
-                              () => weekDay = value ?? weekDay,
-                            ),
-                          ),
-                        ],
                       ],
                     ],
                     if (_needsOverflowPolicy(
                       frequency,
+                      monthlyMode,
                       anchor,
                       daysOfMonth,
                     )) ...[
@@ -1338,24 +1430,31 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                     _dialogLabel('结束重复'),
                     Wrap(
                       spacing: 8,
+                      runSpacing: 6,
                       children: [
                         ChoiceChip(
                           label: const Text('永不'),
                           selected: endMode == 'never',
-                          onSelected: (_) =>
-                              setDialogState(() => endMode = 'never'),
+                          onSelected: (_) => setDialogState(() {
+                            endMode = 'never';
+                            validationError = null;
+                          }),
                         ),
                         ChoiceChip(
                           label: const Text('指定日期'),
                           selected: endMode == 'date',
-                          onSelected: (_) =>
-                              setDialogState(() => endMode = 'date'),
+                          onSelected: (_) => setDialogState(() {
+                            endMode = 'date';
+                            validationError = null;
+                          }),
                         ),
                         ChoiceChip(
                           label: const Text('次数'),
                           selected: endMode == 'count',
-                          onSelected: (_) =>
-                              setDialogState(() => endMode = 'count'),
+                          onSelected: (_) => setDialogState(() {
+                            endMode = 'count';
+                            validationError = null;
+                          }),
                         ),
                       ],
                     ),
@@ -1365,20 +1464,32 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                         icon: const Icon(AppIcons.calendar),
                         label: Text(endsAt ?? '选择结束日期'),
                         onPressed: () async {
+                          final parsedEndsAt = endsAt == null
+                              ? null
+                              : DateTime.tryParse(endsAt!);
+                          final initialDate =
+                              parsedEndsAt ??
+                              anchor.add(const Duration(days: 30));
+                          final firstDate = initialDate.isBefore(anchor)
+                              ? initialDate
+                              : anchor;
+                          final defaultLastDate = anchor.add(
+                            const Duration(days: 365 * 10),
+                          );
+                          final lastDate = initialDate.isAfter(defaultLastDate)
+                              ? initialDate
+                              : defaultLastDate;
                           final picked = await showDatePicker(
                             context: dialogContext,
-                            initialDate: endsAt != null
-                                ? DateTime.parse(endsAt!)
-                                : anchor.add(const Duration(days: 30)),
-                            firstDate: anchor,
-                            lastDate: anchor.add(
-                              const Duration(days: 365 * 10),
-                            ),
+                            initialDate: initialDate,
+                            firstDate: firstDate,
+                            lastDate: lastDate,
                           );
                           if (picked != null) {
-                            setDialogState(
-                              () => endsAt = AppTime.formatDate(picked),
-                            );
+                            setDialogState(() {
+                              endsAt = AppTime.formatDate(picked);
+                              validationError = null;
+                            });
                           }
                         },
                       ),
@@ -1388,7 +1499,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                       SizedBox(
                         width: 120,
                         child: TextFormField(
-                          initialValue: endsAfterOccurrences.toString(),
+                          initialValue: occurrencesText,
                           keyboardType: TextInputType.number,
                           inputFormatters: [
                             FilteringTextInputFormatter.digitsOnly,
@@ -1398,10 +1509,19 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                             isDense: true,
                           ),
                           onChanged: (value) {
-                            endsAfterOccurrences = (int.tryParse(value) ?? 1)
-                                .clamp(1, 99);
+                            occurrencesText = value.trim();
+                            if (validationError != null) {
+                              setDialogState(() => validationError = null);
+                            }
                           },
                         ),
+                      ),
+                    ],
+                    if (validationError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        validationError!,
+                        style: const TextStyle(color: Colors.red, fontSize: 12),
                       ),
                     ],
                   ],
@@ -1415,10 +1535,34 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
               ),
               TextButton(
                 onPressed: () {
+                  final parsedInterval = int.tryParse(intervalText);
+                  if (parsedInterval == null ||
+                      parsedInterval < 1 ||
+                      parsedInterval > 99) {
+                    setDialogState(() => validationError = '间隔请输入 1 到 99 之间的整数');
+                    return;
+                  }
+                  if (endMode == 'date' &&
+                      (endsAt == null || endsAt!.trim().isEmpty)) {
+                    setDialogState(() => validationError = '请先选择结束日期');
+                    return;
+                  }
+                  int? parsedOccurrences;
+                  if (endMode == 'count') {
+                    parsedOccurrences = int.tryParse(occurrencesText);
+                    if (parsedOccurrences == null ||
+                        parsedOccurrences < 1 ||
+                        parsedOccurrences > 99) {
+                      setDialogState(
+                        () => validationError = '重复次数请输入 1 到 99 之间的整数',
+                      );
+                      return;
+                    }
+                  }
                   Navigator.of(dialogContext).pop(
                     RecurrenceConfig(
                       frequency: frequency,
-                      interval: interval,
+                      interval: parsedInterval,
                       daysOfWeek: frequency == RecurrenceFrequency.weekly
                           ? daysOfWeek
                           : null,
@@ -1437,18 +1581,17 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
                           : null,
                       weekDay:
                           frequency == RecurrenceFrequency.monthly &&
-                              monthlyMode == 'weekday' &&
-                              weekDayGroup == 'single'
+                              monthlyMode == 'weekday'
                           ? weekDay
                           : null,
                       weekDayGroup:
                           frequency == RecurrenceFrequency.monthly &&
                               monthlyMode == 'weekday'
-                          ? weekDayGroup
+                          ? 'single'
                           : null,
                       endsAt: endMode == 'date' ? endsAt : null,
                       endsAfterOccurrences: endMode == 'count'
-                          ? endsAfterOccurrences
+                          ? parsedOccurrences
                           : null,
                       overflowPolicy: overflowPolicy,
                     ),
@@ -1489,6 +1632,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
 
   bool _needsOverflowPolicy(
     RecurrenceFrequency frequency,
+    String monthlyMode,
     DateTime anchor,
     List<int> daysOfMonth,
   ) {
@@ -1497,7 +1641,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage>
         anchor.day == 29) {
       return true;
     }
-    if (frequency == RecurrenceFrequency.monthly) {
+    if (frequency == RecurrenceFrequency.monthly && monthlyMode == 'date') {
       return daysOfMonth.any((day) => day > 28);
     }
     return false;

@@ -155,6 +155,7 @@ class TaskItem {
     bool clearNotes = false,
     bool clearDueDate = false,
     bool clearDueTime = false,
+    bool clearRecurrenceConfig = false,
     bool clearReminder = false,
     bool clearCalendarEventId = false,
   }) => TaskItem(
@@ -169,7 +170,9 @@ class TaskItem {
     sortOrder: sortOrder ?? this.sortOrder,
     isMyDay: isMyDay ?? this.isMyDay,
     myDayAddedAt: myDayAddedAt ?? this.myDayAddedAt,
-    recurrenceConfig: recurrenceConfig ?? this.recurrenceConfig,
+    recurrenceConfig: clearRecurrenceConfig
+        ? null
+        : (recurrenceConfig ?? this.recurrenceConfig),
     expectedMinutes: expectedMinutes ?? this.expectedMinutes,
     isImportant: isImportant ?? this.isImportant,
     reminderAt: clearReminder ? null : (reminderAt ?? this.reminderAt),
@@ -259,6 +262,24 @@ TaskList? resolveLastViewedTaskList(
   return lists
       .where((list) => list.id == lastViewedListId && !list.archived)
       .firstOrNull;
+}
+
+const Set<String> _reminderRelevantTaskFields = {
+  'reminderAt',
+  'title',
+  'notes',
+  'completed',
+  'calendarEventId',
+};
+
+/// 仅当影响提醒/日历展示或调度的字段变更时才需要重调度。
+/// 修改 recurrenceConfig、dueDate、expectedMinutes 等字段时跳过，
+/// 避免 Android 外部通知或日历 Provider 慢调用/抛错拖慢或打断普通编辑。
+bool shouldRescheduleTaskReminders(Map<String, dynamic> updates) {
+  for (final key in updates.keys) {
+    if (_reminderRelevantTaskFields.contains(key)) return true;
+  }
+  return false;
 }
 
 class TaskState {
@@ -899,60 +920,54 @@ class TaskNotifier extends StateNotifier<TaskState> {
     await AppDatabase.updateTask(id, updates);
     await loadTasks(showLoading: false);
 
-    // 检查并调度提醒。即使任务不在当前视图列表中（state.tasks），也需要从数据库重新获取并调度。
-    TaskItem? updatedTask = state.tasks.where((t) => t.id == id).firstOrNull;
-    if (updatedTask == null) {
-      final dbTask = await AppDatabase.getTaskById(id);
-      if (dbTask != null) {
-        updatedTask = TaskItem(
-          id: dbTask['id'] as String,
-          listId: dbTask['listId'] as String,
-          title: dbTask['title'] as String,
-          notes: dbTask['notes'] as String?,
-          completed: dbTask['completed'] == true,
-          completedAt: dbTask['completedAt'] as int?,
-          dueDate: dbTask['dueDate'] as String?,
-          dueTime: dbTask['dueTime'] as String?,
-          sortOrder: dbTask['sortOrder'] as int,
-          isMyDay: dbTask['isMyDay'] == true,
-          myDayAddedAt: dbTask['myDayAddedAt'] as int?,
-          recurrenceConfig: dbTask['recurrenceConfig'] as Map<String, dynamic>?,
-          expectedMinutes: dbTask['expectedMinutes'] as int?,
-          isImportant: dbTask['isImportant'] == true,
-          reminderAt: dbTask['reminderAt'] as int?,
-          calendarEventId: dbTask['calendarEventId'] as String?,
-          createdAt: dbTask['createdAt'] as int,
-          updatedAt: dbTask['updatedAt'] as int,
-        );
+    if (shouldRescheduleTaskReminders(updates)) {
+      // 检查并调度提醒。即使任务不在当前视图列表中（state.tasks），也需要从数据库重新获取并调度。
+      TaskItem? updatedTask = state.tasks.where((t) => t.id == id).firstOrNull;
+      if (updatedTask == null) {
+        final dbTask = await AppDatabase.getTaskById(id);
+        if (dbTask != null) {
+          updatedTask = _taskFromMap(dbTask);
+        }
       }
-    }
 
-    if (updatedTask != null) {
-      final eventId = await ReminderService.scheduleUnifiedReminders(
-        updatedTask,
-      );
-      // 将 eventId 持久化到本机数据库，不推进同步时间戳
-      if (eventId != null && eventId != updatedTask.calendarEventId) {
-        await AppDatabase.updateTaskCalendarEventId(id, eventId);
+      if (updatedTask != null) {
+        try {
+          final eventId = await ReminderService.scheduleUnifiedReminders(
+            updatedTask,
+          );
+          // 将 eventId 持久化到本机数据库，不推进同步时间戳
+          if (eventId != null && eventId != updatedTask.calendarEventId) {
+            await AppDatabase.updateTaskCalendarEventId(id, eventId);
+          }
+          if (mounted) {
+            state = state.copyWith(
+              tasks: state.tasks
+                  .map(
+                    (t) => t.id == id
+                        ? t.copyWith(
+                            calendarEventId: eventId,
+                            clearCalendarEventId: eventId == null,
+                          )
+                        : t,
+                  )
+                  .toList(),
+            );
+          }
+          _rememberTaskIntegration(
+            updatedTask.copyWith(
+              calendarEventId: eventId,
+              clearCalendarEventId: eventId == null,
+            ),
+          );
+        } catch (e, stackTrace) {
+          // 提醒/日历调度失败不应回滚或阻断已经落库的普通任务更新
+          dev.log(
+            '[TaskNotifier] 更新任务后调度提醒失败: $id',
+            error: e,
+            stackTrace: stackTrace,
+          );
+        }
       }
-      state = state.copyWith(
-        tasks: state.tasks
-            .map(
-              (t) => t.id == id
-                  ? t.copyWith(
-                      calendarEventId: eventId,
-                      clearCalendarEventId: eventId == null,
-                    )
-                  : t,
-            )
-            .toList(),
-      );
-      _rememberTaskIntegration(
-        updatedTask.copyWith(
-          calendarEventId: eventId,
-          clearCalendarEventId: eventId == null,
-        ),
-      );
     }
 
     _triggerSync();
@@ -1037,12 +1052,19 @@ class TaskNotifier extends StateNotifier<TaskState> {
               .toList(),
         );
 
-        final currentDue = task.dueDate != null
-            ? DateTime.parse(task.dueDate!)
-            : AppTime.now();
-        final nextDue = getNextDateOnOrAfter(currentDue, config, now);
-        if (config.endsAt != null &&
-            nextDue.isAfter(DateTime.parse(config.endsAt!))) {
+        final currentDue = (task.dueDate != null
+                ? DateTime.tryParse(task.dueDate!)
+                : null) ??
+            now;
+        final tomorrow = DateTime(now.year, now.month, now.day + 1);
+        final nextDue = getNextDateOnOrAfter(currentDue, config, tomorrow);
+        final endsAtDate = config.endsAt != null
+            ? DateTime.tryParse(config.endsAt!)
+            : null;
+        if (endsAtDate != null &&
+            DateTime.utc(nextDue.year, nextDue.month, nextDue.day).isAfter(
+              DateTime.utc(endsAtDate.year, endsAtDate.month, endsAtDate.day),
+            )) {
           await AppDatabase.updateTask(id, {'recurrenceConfig': null});
           await AppDatabase.toggleTaskComplete(id);
           await loadTasks(showLoading: false);

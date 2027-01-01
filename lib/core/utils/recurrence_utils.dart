@@ -49,29 +49,39 @@ class RecurrenceConfig {
   };
 
   factory RecurrenceConfig.fromJson(Map<String, dynamic> json) {
-    final rawInterval = json['interval'];
-    final interval = rawInterval is int && rawInterval > 0 ? rawInterval : 1;
+    final parsedInterval = _parsePositiveInt(json['interval']) ?? 1;
+    final parsedDaysOfWeek = _parseIntListInRange(json['daysOfWeek'], 1, 7);
+    final parsedDaysOfMonth = _parseIntListInRange(json['daysOfMonth'], 1, 31);
+    final parsedEndsAt = json['endsAt'] is String
+        ? (json['endsAt'] as String).trim()
+        : null;
+    final overflowPolicy = json['overflowPolicy'] == 'skip'
+        ? 'skip'
+        : 'lastDay';
+
     return RecurrenceConfig(
       frequency: RecurrenceFrequency.values.firstWhere(
         (e) => e.name == json['frequency'],
         orElse: () => RecurrenceFrequency.daily,
       ),
-      interval: interval,
-      daysOfWeek: json['daysOfWeek'] != null
-          ? List<int>.from(json['daysOfWeek'])
+      interval: parsedInterval,
+      daysOfWeek: parsedDaysOfWeek,
+      daysOfMonth: parsedDaysOfMonth,
+      dayOfMonth: _parseIntInRange(json['dayOfMonth'], 1, 31),
+      weekOrdinal: _parseInt(json['weekOrdinal']),
+      weekDay: _parseIntInRange(json['weekDay'], 1, 7),
+      monthlyMode: json['monthlyMode'] is String
+          ? json['monthlyMode'] as String
           : null,
-      daysOfMonth: json['daysOfMonth'] != null
-          ? List<int>.from(json['daysOfMonth'])
+      weekDayGroup: json['weekDayGroup'] is String
+          ? json['weekDayGroup'] as String
           : null,
-      dayOfMonth: json['dayOfMonth'],
-      weekOrdinal: json['weekOrdinal'],
-      weekDay: json['weekDay'],
-      monthlyMode: json['monthlyMode'],
-      weekDayGroup: json['weekDayGroup'],
-      monthOfYear: json['monthOfYear'],
-      endsAt: json['endsAt'],
-      endsAfterOccurrences: json['endsAfterOccurrences'],
-      overflowPolicy: json['overflowPolicy'] ?? 'lastDay',
+      monthOfYear: _parseIntInRange(json['monthOfYear'], 1, 12),
+      endsAt: parsedEndsAt != null && parsedEndsAt.isNotEmpty
+          ? parsedEndsAt
+          : null,
+      endsAfterOccurrences: _parsePositiveInt(json['endsAfterOccurrences']),
+      overflowPolicy: overflowPolicy,
     );
   }
 
@@ -108,17 +118,51 @@ class RecurrenceConfig {
   }
 }
 
-int _daysInMonth(int year, int month) => DateTime(year, month + 1, 0).day;
+int? _parseInt(dynamic raw) {
+  if (raw is int) return raw;
+  if (raw is num && raw.isFinite) return raw.toInt();
+  return null;
+}
 
-DateTime _dateWithOverflow(
-  int year,
-  int month,
-  int day,
-  RecurrenceConfig config,
-) {
+int? _parsePositiveInt(dynamic raw) {
+  final value = _parseInt(raw);
+  if (value == null || value <= 0) return null;
+  return value;
+}
+
+int? _parseIntInRange(dynamic raw, int min, int max) {
+  final value = _parseInt(raw);
+  if (value == null || value < min || value > max) return null;
+  return value;
+}
+
+List<int>? _parseIntListInRange(dynamic raw, int min, int max) {
+  if (raw is! List) return null;
+  final result = <int>{};
+  for (final item in raw) {
+    final value = _parseIntInRange(item, min, max);
+    if (value != null) {
+      result.add(value);
+    }
+  }
+  if (result.isEmpty) return null;
+  final sorted = result.toList()..sort();
+  return sorted;
+}
+
+/// 用 UTC 纯公历日期执行加减运算，避免夏令时切换导致日期停滞或周距偏移。
+DateTime _civilDate(DateTime date) =>
+    DateTime.utc(date.year, date.month, date.day);
+
+DateTime _toLocalDate(DateTime utcDate) =>
+    DateTime(utcDate.year, utcDate.month, utcDate.day);
+
+int _daysInMonth(int year, int month) => DateTime.utc(year, month + 1, 0).day;
+
+DateTime _dateWithOverflow(int year, int month, int day) {
   final daysInMonth = _daysInMonth(year, month);
-  if (day <= daysInMonth) return DateTime(year, month, day);
-  return DateTime(year, month, daysInMonth);
+  if (day <= daysInMonth) return DateTime.utc(year, month, day);
+  return DateTime.utc(year, month, daysInMonth);
 }
 
 DateTime _nextMonthlyDateWithOverflow(
@@ -126,24 +170,23 @@ DateTime _nextMonthlyDateWithOverflow(
   List<int> sortedDays,
   RecurrenceConfig config,
 ) {
-  var target = DateTime(from.year, from.month + config.interval);
+  if (sortedDays.isEmpty) {
+    return _dateWithOverflow(from.year, from.month + config.interval, from.day);
+  }
+  var target = DateTime.utc(from.year, from.month + config.interval, 1);
   for (var i = 0; i < 240; i++) {
+    final daysInTarget = _daysInMonth(target.year, target.month);
     for (final day in sortedDays) {
-      if (day <= _daysInMonth(target.year, target.month)) {
-        return DateTime(target.year, target.month, day);
+      if (day <= daysInTarget) {
+        return DateTime.utc(target.year, target.month, day);
       }
     }
     if (config.overflowPolicy != 'skip') {
-      return _dateWithOverflow(
-        target.year,
-        target.month,
-        sortedDays.first,
-        config,
-      );
+      return _dateWithOverflow(target.year, target.month, sortedDays.first);
     }
-    target = DateTime(target.year, target.month + config.interval);
+    target = DateTime.utc(target.year, target.month + config.interval, 1);
   }
-  return _dateWithOverflow(target.year, target.month, sortedDays.first, config);
+  return _dateWithOverflow(target.year, target.month, sortedDays.first);
 }
 
 DateTime _nextYearlyDateWithOverflow(
@@ -153,14 +196,14 @@ DateTime _nextYearlyDateWithOverflow(
   var targetYear = current.year + config.interval;
   for (var i = 0; i < 80; i++) {
     if (current.day <= _daysInMonth(targetYear, current.month)) {
-      return DateTime(targetYear, current.month, current.day);
+      return DateTime.utc(targetYear, current.month, current.day);
     }
     if (config.overflowPolicy != 'skip') {
-      return _dateWithOverflow(targetYear, current.month, current.day, config);
+      return _dateWithOverflow(targetYear, current.month, current.day);
     }
     targetYear += config.interval;
   }
-  return _dateWithOverflow(targetYear, current.month, current.day, config);
+  return _dateWithOverflow(targetYear, current.month, current.day);
 }
 
 List<int> _weekDaysForGroup(RecurrenceConfig config) {
@@ -179,7 +222,7 @@ DateTime? _nthWeekdayOfMonth(
   final dates = <DateTime>[];
   final days = _daysInMonth(year, month);
   for (var day = 1; day <= days; day++) {
-    final date = DateTime(year, month, day);
+    final date = DateTime.utc(year, month, day);
     if (weekdays.contains(date.weekday)) dates.add(date);
   }
   if (dates.isEmpty) return null;
@@ -195,13 +238,23 @@ List<DateTime> getRecurrenceDatesInRange(
   String startStr,
   String endStr,
 ) {
+  final parsedAnchor = DateTime.tryParse(anchorDate);
+  final parsedStart = DateTime.tryParse(startStr);
+  final parsedEnd = DateTime.tryParse(endStr);
+  if (parsedAnchor == null || parsedStart == null || parsedEnd == null) {
+    return const [];
+  }
+
   final dates = <DateTime>[];
-  final start = DateTime.parse(startStr);
-  final end = DateTime.parse(endStr);
-  var current = DateTime.parse(anchorDate);
-  final configuredEnd = config.endsAt == null
+  final start = _civilDate(parsedStart);
+  final end = _civilDate(parsedEnd);
+  var current = _civilDate(parsedAnchor);
+  final parsedConfiguredEnd = config.endsAt == null
       ? null
       : DateTime.tryParse(config.endsAt!);
+  final configuredEnd = parsedConfiguredEnd == null
+      ? null
+      : _civilDate(parsedConfiguredEnd);
   final occurrenceLimit = config.endsAfterOccurrences;
   var occurrence = 1;
 
@@ -214,9 +267,9 @@ List<DateTime> getRecurrenceDatesInRange(
       break;
     }
     if (!current.isBefore(start)) {
-      dates.add(current);
+      dates.add(_toLocalDate(current));
     }
-    final next = getNextDate(current, config);
+    final next = _civilDate(getNextDate(current, config));
     if (!next.isAfter(current)) break;
     current = next;
     occurrence++;
@@ -226,65 +279,98 @@ List<DateTime> getRecurrenceDatesInRange(
 }
 
 DateTime getNextDate(DateTime current, RecurrenceConfig config) {
+  final base = _civilDate(current);
+  final step = config.interval > 0 ? config.interval : 1;
   switch (config.frequency) {
     case RecurrenceFrequency.daily:
-      return current.add(Duration(days: config.interval));
+      return _toLocalDate(DateTime.utc(base.year, base.month, base.day + step));
     case RecurrenceFrequency.weekly:
-      if (config.daysOfWeek != null && config.daysOfWeek!.isNotEmpty) {
-        var next = current.add(const Duration(days: 1));
-        final anchorWeek = current.subtract(
-          Duration(days: current.weekday - 1),
-        );
-        for (var count = 0; count < 7 * config.interval + 7; count++) {
-          final nextWeek = next.subtract(Duration(days: next.weekday - 1));
-          final weekDistance = nextWeek.difference(anchorWeek).inDays ~/ 7;
-          final weekAllowed = weekDistance % config.interval == 0;
-          if (weekAllowed && config.daysOfWeek!.contains(next.weekday)) {
-            return next;
-          }
-          next = next.add(const Duration(days: 1));
+      final validDays = <int>{};
+      if (config.daysOfWeek != null) {
+        for (final day in config.daysOfWeek!) {
+          if (day >= 1 && day <= 7) validDays.add(day);
         }
-        return next;
       }
-      return current.add(Duration(days: 7 * config.interval));
+      if (validDays.isNotEmpty) {
+        var next = DateTime.utc(base.year, base.month, base.day + 1);
+        final anchorWeek = DateTime.utc(
+          base.year,
+          base.month,
+          base.day - (base.weekday - 1),
+        );
+        for (var count = 0; count < 7 * step + 7; count++) {
+          final nextWeek = DateTime.utc(
+            next.year,
+            next.month,
+            next.day - (next.weekday - 1),
+          );
+          final weekDistance = nextWeek.difference(anchorWeek).inDays ~/ 7;
+          final weekAllowed = weekDistance % step == 0;
+          if (weekAllowed && validDays.contains(next.weekday)) {
+            return _toLocalDate(next);
+          }
+          next = DateTime.utc(next.year, next.month, next.day + 1);
+        }
+        return _toLocalDate(next);
+      }
+      return _toLocalDate(
+        DateTime.utc(base.year, base.month, base.day + 7 * step),
+      );
     case RecurrenceFrequency.monthly:
       if (config.monthlyMode == 'weekday' && config.weekOrdinal != null) {
-        var monthCursor = DateTime(
-          current.year,
-          current.month + config.interval,
-        );
-        for (var i = 0; i < 24; i++) {
+        var monthCursor = DateTime.utc(base.year, base.month + step, 1);
+        final weekdays = _weekDaysForGroup(config);
+        for (var i = 0; i < 48; i++) {
           final next = _nthWeekdayOfMonth(
             monthCursor.year,
             monthCursor.month,
             config.weekOrdinal!,
-            _weekDaysForGroup(config),
+            weekdays,
           );
-          if (next != null) return next;
-          monthCursor = DateTime(
+          if (next != null) return _toLocalDate(next);
+          monthCursor = DateTime.utc(
             monthCursor.year,
-            monthCursor.month + config.interval,
+            monthCursor.month + step,
+            1,
           );
         }
       }
-      final days = config.daysOfMonth ?? [config.dayOfMonth ?? current.day];
-      final sortedDays = [...days]..sort();
+      final rawDays = config.daysOfMonth ?? [config.dayOfMonth ?? base.day];
+      final uniqueDays = <int>{};
+      for (final day in rawDays) {
+        if (day >= 1 && day <= 31) uniqueDays.add(day);
+      }
+      final sortedDays = uniqueDays.isEmpty
+          ? <int>[base.day]
+          : (uniqueDays.toList()..sort());
+      final currentMonthDays = _daysInMonth(base.year, base.month);
       for (final day in sortedDays) {
-        if (day > current.day) {
-          final candidate = _dateWithOverflow(
-            current.year,
-            current.month,
-            day,
-            config,
+        if (day <= base.day) continue;
+        if (day <= currentMonthDays) {
+          return DateTime(base.year, base.month, day);
+        }
+        if (config.overflowPolicy != 'skip') {
+          final candidate = DateTime.utc(
+            base.year,
+            base.month,
+            currentMonthDays,
           );
-          if (candidate.month == current.month && candidate.isAfter(current)) {
-            return candidate;
+          if (candidate.isAfter(base)) {
+            return _toLocalDate(candidate);
           }
         }
       }
-      return _nextMonthlyDateWithOverflow(current, sortedDays, config);
+      return _toLocalDate(
+        _nextMonthlyDateWithOverflow(
+          base,
+          sortedDays,
+          config.copyWith(interval: step),
+        ),
+      );
     case RecurrenceFrequency.yearly:
-      return _nextYearlyDateWithOverflow(current, config);
+      return _toLocalDate(
+        _nextYearlyDateWithOverflow(base, config.copyWith(interval: step)),
+      );
   }
 }
 
@@ -293,48 +379,98 @@ DateTime getNextDateOnOrAfter(
   RecurrenceConfig config,
   DateTime minimumDate,
 ) {
-  final minimumDay = DateTime(
-    minimumDate.year,
-    minimumDate.month,
-    minimumDate.day,
-  );
-  var next = getNextDate(current, config);
+  final minimumDay = _civilDate(minimumDate);
+  var prev = _civilDate(current);
+  var next = _civilDate(getNextDate(prev, config));
 
   // 防御性上限，避免异常配置造成无限循环。
   for (var i = 0; i < 10000; i++) {
-    final nextDay = DateTime(next.year, next.month, next.day);
-    if (!nextDay.isBefore(minimumDay)) return next;
-    next = getNextDate(next, config);
+    if (!next.isBefore(minimumDay)) return _toLocalDate(next);
+    if (!next.isAfter(prev)) break;
+    prev = next;
+    next = _civilDate(getNextDate(prev, config));
   }
 
-  return next;
+  return _toLocalDate(next);
 }
 
 String getRecurrenceSummary(RecurrenceConfig config) {
+  final step = config.interval > 0 ? config.interval : 1;
+  String summary;
   switch (config.frequency) {
     case RecurrenceFrequency.daily:
-      if (config.interval == 1) {
-        return '每天';
-      }
-      return '每${config.interval}天';
+      summary = step == 1 ? '每天' : '每$step天';
+      break;
     case RecurrenceFrequency.weekly:
       final days = config.daysOfWeek;
       final suffix = days == null || days.isEmpty
           ? ''
           : '（${days.map(_weekdayLabel).join('、')}）';
-      return config.interval == 1 ? '每周$suffix' : '每${config.interval}周$suffix';
+      summary = step == 1 ? '每周$suffix' : '每$step周$suffix';
+      break;
     case RecurrenceFrequency.monthly:
-      final mode = config.monthlyMode == 'weekday' ? '按星期' : '按日期';
-      if (config.interval == 1) {
-        return '每月$mode';
+      final prefix = step == 1 ? '每月' : '每$step个月';
+      if (config.monthlyMode == 'weekday') {
+        final ordinal = _weekOrdinalLabel(config.weekOrdinal ?? 1);
+        final target = _weekDayTargetLabel(config);
+        summary = '$prefix$ordinal$target';
+      } else {
+        final days = <int>{};
+        if (config.daysOfMonth != null && config.daysOfMonth!.isNotEmpty) {
+          days.addAll(config.daysOfMonth!);
+        } else if (config.dayOfMonth != null) {
+          days.add(config.dayOfMonth!);
+        }
+        final sortedDays = days.toList()..sort();
+        if (sortedDays.isEmpty) {
+          summary = '$prefix按日期';
+        } else {
+          final hasOverflowRisk = sortedDays.any((day) => day > 28);
+          final policySuffix = hasOverflowRisk
+              ? (config.overflowPolicy == 'skip' ? '（无此日跳过）' : '（无此日取月末）')
+              : '';
+          summary = '$prefix${sortedDays.join('、')}日$policySuffix';
+        }
       }
-      return '每${config.interval}个月$mode';
+      break;
     case RecurrenceFrequency.yearly:
-      if (config.interval == 1) {
-        return '每年';
-      }
-      return '每${config.interval}年';
+      final prefix = step == 1 ? '每年' : '每$step年';
+      final policySuffix = config.overflowPolicy == 'skip' ? '（无此日跳过）' : '';
+      summary = '$prefix$policySuffix';
+      break;
   }
+
+  if (config.endsAt != null && config.endsAt!.isNotEmpty) {
+    return '$summary · 截至${config.endsAt}';
+  }
+  if (config.endsAfterOccurrences != null) {
+    return '$summary · 剩余${config.endsAfterOccurrences}次';
+  }
+  return summary;
+}
+
+String _weekOrdinalLabel(int ordinal) {
+  switch (ordinal) {
+    case 1:
+      return '第一个';
+    case 2:
+      return '第二个';
+    case 3:
+      return '第三个';
+    case 4:
+      return '第四个';
+    case -1:
+      return '最后一个';
+    default:
+      return '第$ordinal个';
+  }
+}
+
+String _weekDayTargetLabel(RecurrenceConfig config) {
+  if (config.weekDayGroup == 'weekdays') return '工作日';
+  if (config.weekDayGroup == 'weekend') return '周末日';
+  if (config.weekDayGroup == 'all') return '自然日';
+  return _weekdayLabel(config.weekDay ?? 1);
 }
 
 String _weekdayLabel(int weekday) {
