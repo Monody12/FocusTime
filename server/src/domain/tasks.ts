@@ -15,6 +15,7 @@ import {
 } from './records'
 import {
   RecurrenceConfig,
+  addDaysToYmd,
   decrementOccurrences,
   getNextDateOnOrAfter,
   parseRecurrenceConfig,
@@ -400,6 +401,7 @@ export function createTask(userId: string, input: CreateTaskInput): TaskView {
   }
   const recurrence = input.recurrence ? parseRecurrenceConfig(input.recurrence) : null
   if (input.recurrence && !recurrence) throw invalid('recurrence 无效')
+  const effectiveDueDate = input.dueDate ?? (recurrence ? todayYmd(userId) : null)
   writeRecords(userId, 'tasks', [
     taskRecord(id, now, {
       id,
@@ -408,7 +410,7 @@ export function createTask(userId: string, input: CreateTaskInput): TaskView {
       notes: input.notes ?? null,
       completed: false,
       completedAt: null,
-      dueDate: input.dueDate ?? null,
+      dueDate: effectiveDueDate,
       dueTime: input.dueTime ?? null,
       sortOrder: nextSortOrder(userId, listId),
       isMyDay,
@@ -479,6 +481,9 @@ export function updateTask(userId: string, taskId: string, input: UpdateTaskInpu
       const parsed = parseRecurrenceConfig(input.recurrence)
       if (!parsed) throw invalid('recurrence 无效')
       patch.recurrenceConfig = parsed
+      if (input.dueDate === undefined && !existing.dueDate) {
+        patch.dueDate = todayYmd(userId)
+      }
     }
   }
   if (input.completed !== undefined && input.completed !== existing.completed) {
@@ -493,10 +498,12 @@ export function updateTask(userId: string, taskId: string, input: UpdateTaskInpu
 
 function shiftReminder(reminderAt: number | null, fromDue: string | null, toDue: string): number | null {
   if (reminderAt == null || !fromDue) return reminderAt
-  const from = Date.parse(`${fromDue}T00:00:00`)
-  const to = Date.parse(`${toDue}T00:00:00`)
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return reminderAt
-  return reminderAt + (to - from)
+  const fromMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDue)
+  const toMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toDue)
+  if (!fromMatch || !toMatch) return reminderAt
+  const fromUtc = Date.UTC(Number(fromMatch[1]), Number(fromMatch[2]) - 1, Number(fromMatch[3]))
+  const toUtc = Date.UTC(Number(toMatch[1]), Number(toMatch[2]) - 1, Number(toMatch[3]))
+  return reminderAt + (toUtc - fromUtc)
 }
 
 export function completeTask(userId: string, taskId: string): { task: TaskView; nextTask?: TaskView } {
@@ -521,8 +528,9 @@ export function completeTask(userId: string, taskId: string): { task: TaskView; 
     return { task: getTask(userId, taskId) }
   }
   const today = todayYmd(userId)
+  const tomorrow = addDaysToYmd(today, 1)
   const currentDue = existing.dueDate || today
-  const nextDue = getNextDateOnOrAfter(currentDue, recurrence, today)
+  const nextDue = getNextDateOnOrAfter(currentDue, recurrence, tomorrow)
   if (recurrence.endsAt && nextDue > recurrence.endsAt) {
     writeRecords(userId, 'tasks', [
       patchRecord(taskId, now, {
@@ -553,8 +561,9 @@ export function completeTask(userId: string, taskId: string): { task: TaskView; 
         dueDate: nextDue,
         dueTime: existing.dueTime,
         sortOrder: existing.sortOrder,
-        isMyDay: existing.isMyDay,
-        myDayAddedAt: existing.myDayAddedAt,
+        // 下一期任务至少落在明天，清除「我的一天」标记避免未来任务混入今日视图
+        isMyDay: false,
+        myDayAddedAt: null,
         recurrenceConfig: nextRecurrence,
         expectedMinutes: existing.expectedMinutes,
         isImportant: existing.isImportant,
@@ -761,7 +770,14 @@ export function calendarDay(
     if (formatCreated(task, tz) === date) add(task)
     if (task.completedAt && formatMs(task.completedAt, tz) === date) add(task)
     const recurrence = parseRecurrenceConfig(task.recurrenceConfig)
-    if (recurrence && task.dueDate && recurrenceHitsDate(task.dueDate, recurrence, date)) {
+    const archivedCutoff =
+      task.archived && task.archivedAt != null ? formatMs(task.archivedAt, tz) : null
+    if (
+      recurrence &&
+      task.dueDate &&
+      (archivedCutoff === null || date <= archivedCutoff) &&
+      recurrenceHitsDate(task.dueDate, recurrence, date)
+    ) {
       add(task)
     }
   }

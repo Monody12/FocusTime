@@ -133,6 +133,26 @@ function nextYearlyDateWithOverflow(current: CivilDate, config: RecurrenceConfig
   return dateWithOverflow(targetYear, current.month, current.day)
 }
 
+export function addDaysToYmd(ymd: string, days: number): string {
+  const parsed = fromYmd(ymd)
+  if (!parsed) return ymd
+  return toYmd(addDays(parsed, days))
+}
+
+function normalizeIntList(raw: unknown, min: number, max: number): number[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const unique = new Set<number>()
+  for (const item of raw) {
+    const num = Number(item)
+    if (Number.isFinite(num)) {
+      const truncated = Math.trunc(num)
+      if (truncated >= min && truncated <= max) unique.add(truncated)
+    }
+  }
+  if (unique.size === 0) return undefined
+  return [...unique].sort((a, b) => a - b)
+}
+
 export function parseRecurrenceConfig(raw: unknown): RecurrenceConfig | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const data = raw as Record<string, unknown>
@@ -145,22 +165,30 @@ export function parseRecurrenceConfig(raw: unknown): RecurrenceConfig | undefine
   ) {
     return undefined
   }
-  const interval = typeof data.interval === 'number' && data.interval > 0 ? data.interval : 1
+  const interval =
+    typeof data.interval === 'number' && Number.isFinite(data.interval) && data.interval >= 1
+      ? Math.trunc(data.interval)
+      : 1
+  const endsAfterOccurrences =
+    typeof data.endsAfterOccurrences === 'number' &&
+    Number.isFinite(data.endsAfterOccurrences) &&
+    data.endsAfterOccurrences >= 1
+      ? Math.trunc(data.endsAfterOccurrences)
+      : undefined
   return {
     frequency,
     interval,
-    daysOfWeek: Array.isArray(data.daysOfWeek) ? data.daysOfWeek.map(Number) : undefined,
-    daysOfMonth: Array.isArray(data.daysOfMonth) ? data.daysOfMonth.map(Number) : undefined,
-    dayOfMonth: typeof data.dayOfMonth === 'number' ? data.dayOfMonth : undefined,
-    weekOrdinal: typeof data.weekOrdinal === 'number' ? data.weekOrdinal : undefined,
-    weekDay: typeof data.weekDay === 'number' ? data.weekDay : undefined,
+    daysOfWeek: normalizeIntList(data.daysOfWeek, 1, 7),
+    daysOfMonth: normalizeIntList(data.daysOfMonth, 1, 31),
+    dayOfMonth: typeof data.dayOfMonth === 'number' ? Math.trunc(data.dayOfMonth) : undefined,
+    weekOrdinal: typeof data.weekOrdinal === 'number' ? Math.trunc(data.weekOrdinal) : undefined,
+    weekDay: typeof data.weekDay === 'number' ? Math.trunc(data.weekDay) : undefined,
     monthlyMode: typeof data.monthlyMode === 'string' ? data.monthlyMode : undefined,
     weekDayGroup: typeof data.weekDayGroup === 'string' ? data.weekDayGroup : undefined,
-    monthOfYear: typeof data.monthOfYear === 'number' ? data.monthOfYear : undefined,
-    endsAt: typeof data.endsAt === 'string' ? data.endsAt : undefined,
-    endsAfterOccurrences:
-      typeof data.endsAfterOccurrences === 'number' ? data.endsAfterOccurrences : undefined,
-    overflowPolicy: typeof data.overflowPolicy === 'string' ? data.overflowPolicy : 'lastDay'
+    monthOfYear: typeof data.monthOfYear === 'number' ? Math.trunc(data.monthOfYear) : undefined,
+    endsAt: typeof data.endsAt === 'string' && data.endsAt.trim() ? data.endsAt.trim() : undefined,
+    endsAfterOccurrences,
+    overflowPolicy: data.overflowPolicy === 'skip' ? 'skip' : 'lastDay'
   }
 }
 
@@ -205,14 +233,21 @@ export function getNextDate(current: CivilDate, config: RecurrenceConfig): Civil
           )
         }
       }
-      const days = config.daysOfMonth ?? [config.dayOfMonth ?? current.day]
-      const sortedDays = [...days].sort((a, b) => a - b)
+      const rawDays = config.daysOfMonth ?? [config.dayOfMonth ?? current.day]
+      const uniqueDays = new Set<number>()
+      for (const day of rawDays) {
+        if (day >= 1 && day <= 31) uniqueDays.add(day)
+      }
+      const sortedDays = uniqueDays.size === 0 ? [current.day] : [...uniqueDays].sort((a, b) => a - b)
+      const currentMonthDays = daysInMonth(current.year, current.month)
       for (const day of sortedDays) {
-        if (day > current.day) {
-          const candidate = dateWithOverflow(current.year, current.month, day)
-          if (candidate.month === current.month && compare(candidate, current) > 0) {
-            return candidate
-          }
+        if (day <= current.day) continue
+        if (day <= currentMonthDays) {
+          return { year: current.year, month: current.month, day }
+        }
+        if (config.overflowPolicy !== 'skip') {
+          const candidate = { year: current.year, month: current.month, day: currentMonthDays }
+          if (compare(candidate, current) > 0) return candidate
         }
       }
       return nextMonthlyDateWithOverflow(current, sortedDays, config)
