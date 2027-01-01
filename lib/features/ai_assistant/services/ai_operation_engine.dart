@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:focus_my_time/data/database/app_database.dart';
 import 'package:focus_my_time/core/utils/app_time.dart';
+import 'package:focus_my_time/core/utils/recurrence_utils.dart';
 import 'package:focus_my_time/features/ai_assistant/models/ai_operation.dart';
 import 'package:focus_my_time/features/ai_assistant/models/ai_operation_type.dart';
 import 'package:focus_my_time/features/tasks/providers/task_provider.dart';
@@ -42,6 +43,12 @@ class AiOperationEngine {
       case AiOperationType.setDueDate:
       case AiOperationType.setReminder:
       case AiOperationType.setRecurrence:
+        final taskId = params['taskId'] as String?;
+        if (taskId == null) return '缺少任务 ID';
+        if (!currentTasks.any((t) => t.id == taskId)) {
+          return '任务 $taskId 不存在';
+        }
+        return _validateRecurrenceParams(params);
       case AiOperationType.addToMyDay:
       case AiOperationType.toggleImportant:
       case AiOperationType.moveToList:
@@ -185,15 +192,20 @@ class AiOperationEngine {
 
       case AiOperationType.setRecurrence:
         final taskId = params['taskId'] as String;
-        final frequency = params['frequency'] as String?;
-        final interval = params['interval'] as int?;
-        if (frequency != null) {
-          final config = <String, dynamic>{
-            'frequency': frequency,
-            'interval': interval ?? 1,
-          };
-          await taskNotifier.updateTask(taskId, {'recurrenceConfig': config});
+        final rawFrequency = params['frequency'];
+        if (rawFrequency == null ||
+            (rawFrequency is String && rawFrequency.trim().isEmpty)) {
+          await taskNotifier.updateTask(taskId, {'recurrenceConfig': null});
+          break;
         }
+        final config = _buildRecurrenceConfig(params);
+        final updates = <String, dynamic>{'recurrenceConfig': config.toJson()};
+        final targetTask = await AppDatabase.getTaskById(taskId);
+        final existingDue = targetTask?['dueDate'] as String?;
+        if (existingDue == null || existingDue.trim().isEmpty) {
+          updates['dueDate'] = AppTime.formatDate(AppTime.now());
+        }
+        await taskNotifier.updateTask(taskId, updates);
         break;
 
       case AiOperationType.addToMyDay:
@@ -429,7 +441,15 @@ class AiOperationEngine {
       case AiOperationType.deleteTask:
         return '删除任务 "$title" (ID: $taskId)';
       case AiOperationType.setRecurrence:
-        return '设置重复: "$title" ($frequency)';
+        if (frequency == null || frequency.trim().isEmpty) {
+          return '清除重复: "$title"';
+        }
+        try {
+          final summary = getRecurrenceSummary(_buildRecurrenceConfig(args));
+          return '设置重复: "$title" ($summary)';
+        } catch (_) {
+          return '设置重复: "$title" ($frequency)';
+        }
       case AiOperationType.addToMyDay:
         return '加入我的一天: "$title"';
       case AiOperationType.createList:
@@ -441,6 +461,128 @@ class AiOperationEngine {
       default:
         return '操作: ${type.name}';
     }
+  }
+
+  static String? _validateRecurrenceParams(Map<String, dynamic> params) {
+    final rawFrequency = params['frequency'];
+    if (rawFrequency == null ||
+        (rawFrequency is String && rawFrequency.trim().isEmpty)) {
+      return null;
+    }
+    const validFrequencies = {'daily', 'weekly', 'monthly', 'yearly'};
+    if (rawFrequency is! String || !validFrequencies.contains(rawFrequency)) {
+      return '无效的重复频率: $rawFrequency';
+    }
+    final interval = params['interval'];
+    if (interval != null) {
+      if (interval is! int || interval < 1 || interval > 99) {
+        return '重复间隔必须是 1 到 99 之间的整数';
+      }
+    }
+    final daysOfWeek = params['daysOfWeek'];
+    if (daysOfWeek != null) {
+      if (daysOfWeek is! List || daysOfWeek.isEmpty) {
+        return '每周重复日必须是非空整数数组';
+      }
+      for (final day in daysOfWeek) {
+        if (day is! int || day < 1 || day > 7) {
+          return '每周重复日必须在 1 到 7 之间';
+        }
+      }
+    }
+    final daysOfMonth = params['daysOfMonth'];
+    if (daysOfMonth != null) {
+      if (daysOfMonth is! List || daysOfMonth.isEmpty) {
+        return '每月重复日必须是非空整数数组';
+      }
+      for (final day in daysOfMonth) {
+        if (day is! int || day < 1 || day > 31) {
+          return '每月重复日必须在 1 到 31 之间';
+        }
+      }
+    }
+    final endsAt = params['endsAt'];
+    if (endsAt != null) {
+      if (endsAt is! String ||
+          !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(endsAt.trim()) ||
+          DateTime.tryParse(endsAt.trim()) == null) {
+        return '结束日期必须是 YYYY-MM-DD 格式';
+      }
+    }
+    final endsAfterOccurrences = params['endsAfterOccurrences'];
+    if (endsAfterOccurrences != null) {
+      if (endsAfterOccurrences is! int ||
+          endsAfterOccurrences < 1 ||
+          endsAfterOccurrences > 99) {
+        return '重复次数必须是 1 到 99 之间的整数';
+      }
+    }
+    final monthlyMode = params['monthlyMode'];
+    if (monthlyMode != null &&
+        monthlyMode != 'date' &&
+        monthlyMode != 'weekday') {
+      return '每月方式必须是 date 或 weekday';
+    }
+    final weekOrdinal = params['weekOrdinal'];
+    if (weekOrdinal != null && !const [1, 2, 3, 4, -1].contains(weekOrdinal)) {
+      return '每月第几周必须是 1-4 或 -1';
+    }
+    final weekDay = params['weekDay'];
+    if (weekDay != null && (weekDay is! int || weekDay < 1 || weekDay > 7)) {
+      return '每月指定星期必须在 1 到 7 之间';
+    }
+    final overflowPolicy = params['overflowPolicy'];
+    if (overflowPolicy != null &&
+        overflowPolicy != 'lastDay' &&
+        overflowPolicy != 'skip') {
+      return 'overflowPolicy 必须是 lastDay 或 skip';
+    }
+    return null;
+  }
+
+  static RecurrenceConfig _buildRecurrenceConfig(Map<String, dynamic> params) {
+    final frequencyName = params['frequency'] as String;
+    final frequency = RecurrenceFrequency.values.firstWhere(
+      (item) => item.name == frequencyName,
+      orElse: () => RecurrenceFrequency.daily,
+    );
+    final rawInterval = params['interval'];
+    final interval = rawInterval is int && rawInterval > 0 ? rawInterval : 1;
+    final monthlyMode = frequency == RecurrenceFrequency.monthly
+        ? (params['monthlyMode'] as String? ?? 'date')
+        : null;
+    final rawDaysOfWeek = params['daysOfWeek'];
+    final rawDaysOfMonth = params['daysOfMonth'];
+    final daysOfWeek = frequency == RecurrenceFrequency.weekly &&
+            rawDaysOfWeek is List
+        ? rawDaysOfWeek.whereType<int>().toList()
+        : null;
+    final daysOfMonth = frequency == RecurrenceFrequency.monthly &&
+            monthlyMode == 'date' &&
+            rawDaysOfMonth is List
+        ? rawDaysOfMonth.whereType<int>().toList()
+        : null;
+    final isMonthlyWeekday =
+        frequency == RecurrenceFrequency.monthly && monthlyMode == 'weekday';
+    final endsAt = params['endsAt'] is String
+        ? (params['endsAt'] as String).trim()
+        : null;
+    final endsAfterOccurrences = params['endsAfterOccurrences'] is int
+        ? params['endsAfterOccurrences'] as int
+        : null;
+    return RecurrenceConfig(
+      frequency: frequency,
+      interval: interval,
+      daysOfWeek: daysOfWeek,
+      daysOfMonth: daysOfMonth,
+      monthlyMode: monthlyMode,
+      weekOrdinal: isMonthlyWeekday ? params['weekOrdinal'] as int? : null,
+      weekDay: isMonthlyWeekday ? params['weekDay'] as int? : null,
+      weekDayGroup: isMonthlyWeekday ? 'single' : null,
+      endsAt: endsAt != null && endsAt.isNotEmpty ? endsAt : null,
+      endsAfterOccurrences: endsAt == null ? endsAfterOccurrences : null,
+      overflowPolicy: params['overflowPolicy'] == 'skip' ? 'skip' : 'lastDay',
+    );
   }
 
   static Map<String, dynamic>? _safeJsonDecode(String s) {

@@ -97,20 +97,66 @@ const _tools = [
     'type': 'function',
     'function': {
       'name': 'set_recurrence',
-      'description': '为任务设置重复规则，使其定期重复。',
+      'description': '为任务设置或清除重复规则。frequency 为 null 时清除重复。',
       'parameters': {
         'type': 'object',
         'properties': {
           'taskId': {'type': 'string', 'description': '任务 ID'},
           'title': {'type': 'string', 'description': '任务标题（用于显示）'},
           'frequency': {
-            'type': 'string',
-            'enum': ['daily', 'weekly', 'monthly', 'yearly'],
-            'description': '重复频率',
+            'type': ['string', 'null'],
+            'enum': ['daily', 'weekly', 'monthly', 'yearly', null],
+            'description': '重复频率；传入 null 表示清除重复',
           },
-          'interval': {'type': 'integer', 'description': '间隔，如每2天/每2周'},
+          'interval': {
+            'type': 'integer',
+            'minimum': 1,
+            'maximum': 99,
+            'description': '间隔，如每 2 天 / 每 2 周',
+          },
+          'daysOfWeek': {
+            'type': 'array',
+            'items': {'type': 'integer', 'minimum': 1, 'maximum': 7},
+            'description': '每周重复日（1=周一 … 7=周日）',
+          },
+          'daysOfMonth': {
+            'type': 'array',
+            'items': {'type': 'integer', 'minimum': 1, 'maximum': 31},
+            'description': '每月按日期重复时的日期列表（1–31）',
+          },
+          'monthlyMode': {
+            'type': 'string',
+            'enum': ['date', 'weekday'],
+            'description': '每月重复方式：date（按日期）或 weekday（按星期）',
+          },
+          'weekOrdinal': {
+            'type': 'integer',
+            'enum': [1, 2, 3, 4, -1],
+            'description': '每月按星期时的第几周（1–4 或 -1 表示最后一个）',
+          },
+          'weekDay': {
+            'type': 'integer',
+            'minimum': 1,
+            'maximum': 7,
+            'description': '每月按星期时的星期几（1=周一 … 7=周日）',
+          },
+          'overflowPolicy': {
+            'type': 'string',
+            'enum': ['lastDay', 'skip'],
+            'description': '遇到不存在的日期时回退到月末(lastDay)还是跳过(skip)',
+          },
+          'endsAt': {
+            'type': 'string',
+            'description': '结束日期（YYYY-MM-DD）',
+          },
+          'endsAfterOccurrences': {
+            'type': 'integer',
+            'minimum': 1,
+            'maximum': 99,
+            'description': '重复总次数（1–99）',
+          },
         },
-        'required': ['taskId', 'frequency'],
+        'required': ['taskId'],
       },
     },
   },

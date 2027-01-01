@@ -54,5 +54,81 @@ void main() {
 
       expect(error, isNull);
     });
+
+    test('validates extended set_recurrence parameters and clearing', () {
+      final tasks = [
+        TaskItem(
+          id: 'task-1',
+          listId: 'list-today',
+          title: '背单词',
+          completed: false,
+          sortOrder: 0,
+          isMyDay: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        ),
+      ];
+
+      final clearOp = AiOperation(
+        id: 'op-clear',
+        messageId: 'msg-1',
+        type: AiOperationType.setRecurrence,
+        params: {'taskId': 'task-1', 'frequency': null},
+        summary: '清除重复',
+        createdAt: 1000,
+      );
+      expect(
+        AiOperationEngine.validate(
+          clearOp,
+          currentTasks: tasks,
+          currentLists: lists,
+        ),
+        isNull,
+      );
+
+      final validWeeklyOp = AiOperation(
+        id: 'op-weekly',
+        messageId: 'msg-1',
+        type: AiOperationType.setRecurrence,
+        params: {
+          'taskId': 'task-1',
+          'frequency': 'weekly',
+          'interval': 2,
+          'daysOfWeek': [1, 5],
+          'endsAt': '2027-06-30',
+        },
+        summary: '设置重复',
+        createdAt: 1000,
+      );
+      expect(
+        AiOperationEngine.validate(
+          validWeeklyOp,
+          currentTasks: tasks,
+          currentLists: lists,
+        ),
+        isNull,
+      );
+
+      final invalidOp = AiOperation(
+        id: 'op-invalid',
+        messageId: 'msg-1',
+        type: AiOperationType.setRecurrence,
+        params: {
+          'taskId': 'task-1',
+          'frequency': 'weekly',
+          'daysOfWeek': [9],
+        },
+        summary: '非法重复',
+        createdAt: 1000,
+      );
+      expect(
+        AiOperationEngine.validate(
+          invalidOp,
+          currentTasks: tasks,
+          currentLists: lists,
+        ),
+        isNotNull,
+      );
+    });
   });
 }
