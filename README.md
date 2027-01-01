@@ -74,7 +74,12 @@
 | 音频 | audioplayers |
 | 同步服务 | LWW 增量同步协议 |
 
-### 🚀 最近更新 (v1.14.0)
+### 🚀 最近更新 (v1.14.1)
+- **Android 循环任务设置修复**：`TaskDetailPage` 设置/清除重复改为乐观更新 UI，失败回滚并弹 `SnackBar` 提示，外部同步变更时自动刷新显示；`TaskNotifier.updateTask` 新增 `shouldRescheduleTaskReminders`，仅在提醒相关字段变化时触发提醒/日历重调度并用 `try/catch` 隔离异常，解决 Android 端点击「每天」后被外部通知/日历调用阻塞或静默中断、界面停留在未设置状态的问题。
+- **双端重复规则语义与日期修复**：过期循环任务完成后下一期至少排到明天（`> 今天`）；设置重复且无截止日期时自动补为当天；生成下一期任务时清除「我的一天」标记；客户端统一改用 UTC 纯公历日期运算避免夏令时偏差；修复同月多日配置忽略 `overflowPolicy: 'skip'` 的缺陷与空/越界数组防崩；服务端同步对齐上述规则并修复 `shiftReminder` 时区差值与 `calendarDay` 已归档任务截止截断。
+- **交互、列表图标与 AI 助手增强**：重复规则摘要补全具体日期/星期、月末策略与结束条件；任务列表项显示循环图标及规则提示；重复选择器展开时自动滚动入视图并移除冗余「清除」按钮；自定义重复弹窗自适应窄屏、「每月 → 按星期」收敛为「第 N 个 + 指定星期」双下拉并补齐行内校验与旧 `endsAt < anchor` 日期断言保护；AI 助手 `set_recurrence` 补齐清除重复与全部规则参数校验。
+
+### 🚀 历史更新 (v1.14.0)
 - **三端应用内自动更新与双源镜像**：macOS 接入 Sparkle 2（EdDSA 验签 + 固定自签 `.p12` 保持 TCC 身份稳定，无需每次拖 DMG）；Windows 支持应用内流式下载、SHA-256 校验、主动退出托盘进程并静默覆盖重启（Inno Setup `AppMutex` + `/AUTOUPDATE`）；Android 支持应用内下载 APK、SHA-256 校验与 `FileProvider` 调起系统安装器。优先 GitHub Releases，失败自动回退 `https://focus.dluserver.cn/downloads/` 镜像。
 - **macOS 日历同步修复与状态可见**：macOS 14+ 严格区分 `.fullAccess` 与 `.writeOnly`，授权后重建 `EKEventStore` 避免缓存过期，透传 `reminders`/`status` 避免取消或完成事件仍挂闹钟；设置页开启开关主动请求权限、显示目标日历来源并提供「打开系统日历」入口。
 - **Windows 通知与跨平台修复**：隐藏 Windows/Linux 无效日历 UI；修复 Windows Toast XML 未转义导致丢通知、错过提醒 30 分钟内重复弹窗、双 `WindowsNotification` 实例竞争与忽略静音开关；移除重复 `CalendarService.refreshAll` 调用，补齐重复任务结束分支及归档/删除时的 `calendar_event_id` 清理。
@@ -509,4 +514,4 @@ pm2 start ecosystem.config.js
 
 ## 版本
 
-当前版本：v1.14.0 (三端自动更新、双源镜像与 macOS/Windows 日历通知修复)
+当前版本：v1.14.1 (Android 循环任务设置修复与双端重复规则优化)

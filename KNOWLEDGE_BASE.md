@@ -1719,3 +1719,31 @@ MCP 需要账号级已同步数据、鉴权和稳定的 JSON-RPC 传输。浏览
 - 跨平台 Toast XML 模板中所有动态文本与参数必须经过转义，防止特殊字符静默丢弃整条通知。
 
 *最后更新日期：2026-12-24*
+
+---
+
+## 57. Android 循环任务点击无响应与双端重复规则修复（v1.14.1）
+
+### 57.1 问题现象
+
+1. Android 端（`v1.12`–`v1.14`）打开任务详情点击「设置重复 → 每天」有点击动画，但页面停留在未设置状态；退出任务重进后发现其实已保存上，macOS 端正常。
+2. 全面审查循环任务逻辑后，还发现双端多处缺陷：过期任务完成立即又生成今日任务；无截止日期设重复导致日历不可见；下期任务误继承「我的一天」；客户端本地时间加减跨夏令时会偏移/停滞；同月多日配置忽略 `overflowPolicy: 'skip'`；`monthly weekday` 选项语义有歧义且窄屏易溢出；摘要信息不全；AI 助手 `set_recurrence` 缺参数。
+
+### 57.2 根因
+
+1. `_setRecurrence` / `_clearRecurrence` 把 `setState` 放在 `await updateTask(...)` 之后且无 `try/catch` / 提示；而 `TaskNotifier.updateTask` 在修改 `recurrenceConfig` 时仍同步等待 `ReminderService.scheduleUnifiedReminders`，Android 端外部通知或日历 Provider 调用阻塞/抛错会打断 UI 刷新（数据库已落库）。
+2. `getNextDateOnOrAfter` 使用 `today` 而非 `tomorrow` 作下界；`completeRecurringTaskAndCreateNext` 原样复制 `is_my_day`；`recurrence_utils.dart` 用本地 `DateTime` 计算间隔和周距；同月分支直接调用 `_dateWithOverflow` 未判断 `skip`；服务端 `shiftReminder` 用本地 `Date.parse('YYYY-MM-DDT00:00:00')` 且 `calendarDay` 未按 `archivedAt` 截断。
+
+### 57.3 解决方案
+
+1. **保存与提醒解耦**：`_setRecurrence` / `_clearRecurrence` 改为乐观更新 + 失败回滚与 `SnackBar` + `ref.listen` 同步远端变更；`TaskNotifier.updateTask` 新增 `shouldRescheduleTaskReminders`，仅在 `reminderAt` / `title` / `notes` / `completed` / `calendarEventId` 变更时重调度提醒并用 `try/catch` 隔离异常。
+2. **双端规则对齐**：下期日期下界改为明天；设置重复且无截止日期时自动补当天；新任务清除 `isMyDay` / `myDayAddedAt`；客户端日期计算全面切换至 UTC 纯公历日期；修复同月多日 `skip` 逻辑、空/越界数组防崩、服务端 `shiftReminder` 与 `calendarDay` 归档截断；清理死代码 `duplicateTaskForRecurrence` 并补齐 `TaskItem.copyWith(clearRecurrenceConfig:)`。
+3. **UI 与 AI 增强**：摘要输出具体日期/星期/策略/结束条件；列表项增加循环图标与 Tooltip；选择器展开自动 `Scrollable.ensureVisible` 并移除冗余「清除」按钮；自定义弹窗窄屏自适应、收敛「每月 → 按星期」为「第 N 个 + 指定星期」双下拉（保留历史 `weekDayGroup` 兼容解析）、补齐行内校验与 `showDatePicker` 边界保护；AI `set_recurrence` 补齐清除与完整规则参数。
+
+### 57.4 教训
+
+- 与外部系统 Provider（通知、日历）交互的副效应必须按变更字段精确触发并做异常隔离，严禁阻塞无关字段（如重复规则、备注）的保存与 UI 更新。
+- 纯公历日期推算（天/周/月/年）必须在 UTC 基准下执行，避免跨夏令时产生 23/25 小时偏移。
+- 双端共享业务语义（重复规则、归档截断、时区换算）应成对修改并配备对应单测，防止客户端与服务端/MCP 行为分叉。
+
+*最后更新日期：2027-01-01*
